@@ -18,6 +18,10 @@ from typing import Any, Dict, List, Optional
 from xpu_shell.ssh_runner import build_ssh_cmd
 
 
+DEFAULT_STARTUP_GRACE_SECONDS = 3.0
+DEFAULT_START_TIMEOUT_SECONDS = 12.0
+
+
 def get_tunnel_base_dir() -> Path:
   custom_dir = os.environ.get("XPU_SHELL_CONFIG_DIR") or os.environ.get("RUNPOD_SHELL_CONFIG_DIR")
   if custom_dir:
@@ -56,6 +60,18 @@ def _cleanup_empty_pod_dir(pod_id: str) -> None:
     shutil.rmtree(pod_dir, ignore_errors=True)
 
 
+def _cleanup_tunnel_dir(tdir: Path, pod_id: str, preserve_nonempty_log: bool = False) -> None:
+  log_file = tdir / "tunnel.log"
+  if preserve_nonempty_log and log_file.exists() and log_file.stat().st_size > 0:
+    for fname in ("meta.json", "pid"):
+      fpath = tdir / fname
+      if fpath.exists():
+        fpath.unlink(missing_ok=True)
+    return
+  shutil.rmtree(tdir, ignore_errors=True)
+  _cleanup_empty_pod_dir(pod_id)
+
+
 def get_active_tunnel_info(pod_id: str, tunnel_id: str) -> Optional[Dict[str, Any]]:
   tdir = get_tunnel_dir(pod_id, tunnel_id)
   meta_file = tdir / "meta.json"
@@ -67,8 +83,7 @@ def get_active_tunnel_info(pod_id: str, tunnel_id: str) -> Optional[Dict[str, An
     pid = int(meta.get("pid", 0))
     if is_pid_alive(pid):
       return meta
-    shutil.rmtree(tdir, ignore_errors=True)
-    _cleanup_empty_pod_dir(pod_id)
+    _cleanup_tunnel_dir(tdir, pod_id, preserve_nonempty_log=True)
     return None
   except Exception:
     return None
@@ -88,7 +103,7 @@ def list_active_tunnels(pod_id: Optional[str] = None) -> List[Dict[str, Any]]:
 
   active = []
   for pdir in pod_dirs:
-    for tdir in pdir.iterdir():
+    for tdir in list(pdir.iterdir()):
       if tdir.is_dir():
         info = get_active_tunnel_info(pdir.name, tdir.name)
         if info:
@@ -197,11 +212,11 @@ def start_tunnel_for_pod(
 
   meta_file = tdir / "meta.json"
   start_time = time.time()
-  while time.time() - start_time < 8.0:
+  while time.time() - start_time < DEFAULT_START_TIMEOUT_SECONDS:
     if meta_file.exists():
       try:
         meta = json.loads(meta_file.read_text())
-        if is_pid_alive(meta.get("pid", 0)):
+        if is_pid_alive(meta.get("pid", 0)) and proc.poll() is None:
           return meta
       except Exception:
         pass
@@ -212,8 +227,7 @@ def start_tunnel_for_pod(
   err_msg = ""
   if log_file.exists():
     err_msg = log_file.read_text().strip()
-  shutil.rmtree(tdir, ignore_errors=True)
-  _cleanup_empty_pod_dir(pod_id)
+  _cleanup_tunnel_dir(tdir, pod_id, preserve_nonempty_log=False)
   raise RuntimeError(f"Failed to start SSH tunnel {tunnel_id} for pod {pod_id}. {err_msg}")
 
 
@@ -298,15 +312,15 @@ def run_worker(args: argparse.Namespace) -> None:
   tunnel_proc = subprocess.Popen(
     tunnel_cmd,
     stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.PIPE
+    stdout=subprocess.DEVNULL
   )
 
-  # Check if tunnel failed immediately (e.g. port already bound or SSH error)
-  time.sleep(1.0)
-  if tunnel_proc.poll() is not None:
-    err = tunnel_proc.stderr.read().decode("utf-8") if tunnel_proc.stderr else ""
-    sys.exit(f"Tunnel process exited with code {tunnel_proc.returncode}: {err}")
+  # Wait for SSH handshake + port-forward setup (-L/-R) to settle before publishing meta.json
+  grace_deadline = time.time() + DEFAULT_STARTUP_GRACE_SECONDS
+  while time.time() < grace_deadline:
+    if tunnel_proc.poll() is not None:
+      sys.exit(f"Tunnel process exited with code {tunnel_proc.returncode}")
+    time.sleep(0.2)
 
   meta = {
     "pid": os.getpid(),
@@ -329,21 +343,23 @@ def run_worker(args: argparse.Namespace) -> None:
         tunnel_proc.terminate()
     except Exception:
       pass
-    shutil.rmtree(tdir, ignore_errors=True)
-    _cleanup_empty_pod_dir(pod_id)
+    _cleanup_tunnel_dir(tdir, pod_id, preserve_nonempty_log=False)
     sys.exit(0)
 
   signal.signal(signal.SIGTERM, handle_term)
   signal.signal(signal.SIGINT, handle_term)
 
-  try:
-    while True:
-      ret = tunnel_proc.poll()
-      if ret is not None:
-        break
-      time.sleep(2.0)
-  finally:
-    handle_term(None, None)
+  exit_code = None
+  while True:
+    ret = tunnel_proc.poll()
+    if ret is not None:
+      exit_code = ret
+      break
+    time.sleep(2.0)
+
+  print(f"Tunnel process exited unexpectedly with code {exit_code}", file=sys.stderr)
+  _cleanup_tunnel_dir(tdir, pod_id, preserve_nonempty_log=True)
+  sys.exit(exit_code or 1)
 
 
 def main() -> None:

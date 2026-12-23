@@ -102,6 +102,23 @@ class TestTunnelManager(unittest.TestCase):
     self.assertEqual(active[0]["tunnel_id"], "L-8888-8888")
     self.assertFalse(dead_dir.exists())
 
+  def test_cleanup_preserves_nonempty_log_on_crash(self):
+    crashed_dir = tm.get_tunnel_dir("pod-crash", "R-3000-8080")
+    crashed_dir.mkdir(parents=True)
+    (crashed_dir / "meta.json").write_text(json.dumps({
+      "pid": 99999999,
+      "pod_id": "pod-crash",
+      "tunnel_id": "R-3000-8080"
+    }))
+    (crashed_dir / "pid").write_text("99999999")
+    (crashed_dir / "tunnel.log").write_text("Warning: remote port forwarding failed\n")
+
+    info = tm.get_active_tunnel_info("pod-crash", "R-3000-8080")
+    self.assertIsNone(info)
+    self.assertFalse((crashed_dir / "meta.json").exists())
+    self.assertFalse((crashed_dir / "pid").exists())
+    self.assertTrue((crashed_dir / "tunnel.log").exists())
+
   @patch("subprocess.Popen")
   def test_start_tunnel_for_pod(self, mock_popen):
     mock_proc = MagicMock()
