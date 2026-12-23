@@ -1,5 +1,9 @@
 # XPU Shell (`xpush`)
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/davidel/xpu_shell/main/assets/LOGO.png" alt="xpu_shell" width="600">
+</p>
+
 [![CI](https://github.com/davidel/xpu_shell/actions/workflows/ci.yml/badge.svg)](https://github.com/davidel/xpu_shell/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
