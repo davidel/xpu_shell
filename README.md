@@ -15,7 +15,7 @@ A unified command-line interface to provision, execute, and supervise workloads 
 
 - **Seamless File Transfers (`cp`)**: Transfer files and directories to and from remote instances via `scp` with intuitive `[instance_id:]path` and `:/path` syntax, automatic SSH port & key resolution, recursive copying (`-r`), and attribute preservation (`-P`).
 - **In-Memory Secret & Environment Injection**: Pass sensitive secrets (e.g. S3/GCS keys, R2 tokens) into remote scripts in-memory via SSH with `--env` / `-e` or `--env-file` without persisting credentials to the remote disk.
-- **Auth-Injecting Egress Proxy & SSH Reverse Tunneling**: Keep upstream credentials (HuggingFace, AWS, Cloudflare R2, Google Cloud Storage, WandB, Civitai, GitHub) entirely on your local workstation. Automatically tunnels requests from untrusted GPU instances through a local proxy with on-the-fly SigV4 / OAuth2 / Bearer signing and zero disk or memory exposure on the remote host.
+- **Auth-Injecting Egress Proxy & SSH Tunneling**: Keep upstream credentials (HuggingFace, AWS, Cloudflare R2, Google Cloud Storage, WandB, Civitai, GitHub) entirely on your local workstation with `proxy`, and manage general-purpose local (`-L`) or remote (`-R`) SSH port-forwarding tunnels with `tunnel`.
 - **Graceful Job Termination**: Kills remote jobs by sending `SIGTERM` first, monitoring exit status, and escalating to `SIGKILL` after a configurable timeout (default: 30s).
 - **GPU Querying & Marketplace Resolution**: List available GPU types and pricing using `gpus` with regex filtering across RunPod or Vast.ai.
 - **Smart SSH Key Auto-Detection**: Searches for standard SSH public keys (`id_rsa.pub`, `id_ed25519.pub`, `id_ecdsa.pub`, `id_dsa.pub`) in your local `~/.ssh/` directory automatically.
@@ -513,6 +513,33 @@ When an auth proxy is active for a pod:
 
 ---
 
+### 15. `tunnel`
+
+Manage long-lived SSH port-forwarding tunnels (`-L` local-to-VM and `-R` VM-to-local) for XPU instances as supervised background daemons.
+
+```bash
+xpush tunnel <start|stop|status|list> [OPTIONS]
+```
+
+| Argument / Flag | Default | Description |
+|---|---|---|
+| `tunnel_action` | *Required* | Action to perform (`start`, `stop`, `status`, `list`) |
+| `-p`, `--pod` | *None* | Target pod ID (defaults to last created pod) |
+| `-d`, `--direction` | `local` | Tunnel direction: `local` (`-L`, workstation -> VM) or `remote` (`-R`, VM -> workstation) |
+| `-l`, `--local-port` | *None* | Port on the local workstation |
+| `-r`, `--remote-port` | *None* | Port on the remote VM |
+| `-L`, `--forward-local` | *None* | SSH local-to-remote spec (`LOCAL_PORT:REMOTE_PORT` or `LOCAL_PORT:HOST:REMOTE_PORT`) |
+| `-R`, `--forward-remote` | *None* | SSH remote-to-local spec (`REMOTE_PORT:LOCAL_PORT` or `REMOTE_PORT:HOST:LOCAL_PORT`) |
+| `--bind-address` | `127.0.0.1` | Bind address for the listening side of the tunnel |
+| `-i`, `--ssh-private-key-path` | *None* | Path to private SSH key (auto-detected if omitted) |
+| `--ssh-config` | *None* (or `$RUNPOD_SSH_CONFIG`) | Path to custom SSH config file |
+| `-v`, `--verbose` | `False` | Show detailed tunnel and connection progress |
+
+* Multiple concurrent tunnels can be active on the same pod.
+* Active tunnels are automatically stopped when `xpush stop`, `xpush terminate`, or `xpush tunnel stop` is executed.
+
+---
+
 ### Examples
 
 ### Launch on RunPod (default)
@@ -586,6 +613,23 @@ xpush proxy status
 
 # When finished or when the pod is stopped, the proxy is cleanly torn down:
 xpush proxy stop
+```
+
+### Port Forwarding with SSH Tunnels
+```bash
+# Forward local workstation port 8888 to remote VM port 8888 (-L):
+xpush tunnel start -L 8888:8888
+
+# Forward remote VM port 8080 to a service running on local port 3000 (-R):
+xpush tunnel start -R 8080:3000
+
+# Check active tunnels for the current pod or across all pods:
+xpush tunnel status
+xpush tunnel list
+
+# Stop a specific tunnel or all tunnels for the pod:
+xpush tunnel stop -R 8080:3000
+xpush tunnel stop
 ```
 
 ### Fully customized creation
