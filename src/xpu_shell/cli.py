@@ -491,7 +491,8 @@ def run_container_setup(
     private_key_path=None,
     detach=False,
     ssh_timeout=180,
-    ssh_config_path=None
+    ssh_config_path=None,
+    verbose=False
 ):
   import tempfile
   with tempfile.NamedTemporaryFile(mode="w", suffix="_setup_container.sh", delete=False) as tf:
@@ -509,7 +510,8 @@ def run_container_setup(
         private_key_path=private_key_path,
         wait_for_setup_flag=False,
         ssh_timeout=ssh_timeout,
-        ssh_config_path=ssh_config_path
+        ssh_config_path=ssh_config_path,
+        verbose=verbose
     )
     if not detach and res.get("exit_code", 0) != 0:
       fatal(f"Container setup failed with exit code: {res.get('exit_code')}")
@@ -655,9 +657,22 @@ BOOTING_STATUSES = {"CREATING", "INITIALIZING", "PENDING", "STARTING", "DEPLOYIN
 TERMINAL_FAILURE_STATUSES = {"TERMINATED", "FAILED", "DEAD", "DELETED", "CREATION_FAILED", "BROKEN"}
 
 
+def _is_instance_ssh_ready(provider, inst):
+  """Return True when the instance has a usable direct SSH endpoint."""
+  if not inst or not inst.ssh_host or not inst.ssh_port or inst.ssh_port == "unknown":
+    return False
+  checker = getattr(provider, "is_ssh_ready", None)
+  if callable(checker):
+    res = checker(inst)
+    if isinstance(res, bool):
+      return res
+  return True
+
+
 def wait_for_instance_ready(provider, instance_id, timeout=900, verbose=False):
   start_poll = time.time()
   last_status = None
+  waiting_ssh_printed = False
   inst = None
   while time.time() - start_poll < timeout:
     try:
@@ -686,14 +701,18 @@ def wait_for_instance_ready(provider, instance_id, timeout=900, verbose=False):
       else:
         print(f"Instance status: {status}")
 
-    if status == "RUNNING" and inst.ssh_host and inst.ssh_port and inst.ssh_port != "unknown":
-      return inst
+    if status == "RUNNING":
+      if _is_instance_ssh_ready(provider, inst):
+        return inst
+      if not waiting_ssh_printed:
+        print("Waiting for direct SSH endpoint...")
+        waiting_ssh_printed = True
 
     time.sleep(5)
 
   # Timeout reached
   current_status = inst.status if inst else (last_status or "UNKNOWN")
-  if current_status in BOOTING_STATUSES or (current_status == "RUNNING" and (not inst.ssh_host or not inst.ssh_port)):
+  if current_status in BOOTING_STATUSES or (current_status == "RUNNING" and not _is_instance_ssh_ready(provider, inst)):
     unit_name = "Pod" if provider.name == "runpod" else "Instance"
     print(
         f"\nTimed out waiting for {unit_name.lower()} '{instance_id}' to become ready after {timeout} seconds.\n"
@@ -948,13 +967,16 @@ def cmd_create(args):
   resolved_cfg = resolve_ssh_config(ssh_config)
   ssh_config_flag = f"-F {resolved_cfg} " if resolved_cfg else ""
 
+  verbose = getattr(args, "verbose", False)
   priv_key = find_ssh_private_key(args.ssh_key_path, getattr(args, "ssh_private_key_path", None))
+  print(f"Waiting for SSH at {ssh_host}:{ssh_port}...")
   wait_for_ssh(
       host=ssh_host,
       port=ssh_port,
       private_key_path=priv_key,
       timeout=getattr(args, "ssh_timeout", 180),
-      ssh_config_path=ssh_config
+      ssh_config_path=ssh_config,
+      verbose=verbose
   )
 
   has_setup = bool(
@@ -974,7 +996,8 @@ def cmd_create(args):
         private_key_path=priv_key,
         detach=detach_setup,
         ssh_timeout=getattr(args, "ssh_timeout", 900),
-        ssh_config_path=ssh_config
+        ssh_config_path=ssh_config,
+        verbose=verbose
     )
     if "inst" in locals() and inst:
       clear_pending_setup(inst.id)
@@ -1054,6 +1077,7 @@ def cmd_wait(args):
   priv_key = find_ssh_private_key(getattr(args, "ssh_key_path", None), getattr(args, "ssh_private_key_path", None))
   ssh_config = getattr(args, "ssh_config", None)
 
+  print(f"Waiting for SSH at {ssh_host}:{ssh_port}...")
   wait_for_ssh(
       host=ssh_host,
       port=ssh_port,

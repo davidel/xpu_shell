@@ -200,12 +200,16 @@ class RunPodProvider(BaseProvider):
   def register_commands(self, subparsers: Any) -> None:
     pass
 
+  def is_ssh_ready(self, instance: Optional[Instance]) -> bool:
+    """Exclude RunPod's ssh.runpod.io proxy fallback, which does not accept root@<host>."""
+    return super().is_ssh_ready(instance) and instance.ssh_host != "ssh.runpod.io"
+
   def list_instances(self) -> List[Instance]:
     pods = runpod.get_pods() or []
     instances = []
     for p in pods:
       inst = normalize_runpod_instance(p)
-      if inst.status == "RUNNING" and ((not inst.ssh_host or not inst.ssh_port) or inst.ssh_host == "ssh.runpod.io") and inst.id:
+      if inst.status == "RUNNING" and not self.is_ssh_ready(inst) and inst.id:
         try:
           detailed = runpod.get_pod(inst.id)
           if detailed:

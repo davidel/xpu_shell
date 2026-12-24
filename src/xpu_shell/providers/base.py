@@ -266,3 +266,12 @@ class BaseProvider(ABC):
   def list_templates(self, filter_pattern: Optional[str] = None) -> List[Template]:
     """List available templates or images for this provider."""
     return []
+
+  def is_ssh_ready(self, instance: Optional[Instance]) -> bool:
+    """Return True when the instance exposes a usable direct SSH endpoint."""
+    return bool(
+        instance
+        and instance.ssh_host
+        and instance.ssh_port
+        and instance.ssh_port != "unknown"
+    )

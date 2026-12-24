@@ -222,6 +222,8 @@ def wait_for_ssh(host, port, private_key_path=None, timeout=180, interval=3, ssh
   start_time = time.time()
   while time.time() - start_time < timeout:
     cmd = build_ssh_cmd(host, port, "true", private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+    target_idx = cmd.index(f"root@{host}")
+    cmd[target_idx:target_idx] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
     try:
       res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
       if res.returncode == 0:

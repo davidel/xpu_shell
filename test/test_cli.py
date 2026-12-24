@@ -2645,6 +2645,34 @@ class TestRunPodShellCLI(unittest.TestCase):
     self.assertEqual(res.ssh_port, 2222)
 
   @patch("time.sleep")
+  def test_wait_for_instance_ready_skips_runpod_proxy(self, mock_sleep):
+    from xpu_shell.providers.base import Instance
+    from xpu_shell.providers.runpod_provider import RunPodProvider
+    prov = RunPodProvider(api_key="test-key")
+    inst_proxy = Instance(id="p1", name="p1", provider="runpod", status="RUNNING", ssh_host="ssh.runpod.io", ssh_port=22)
+    inst_direct = Instance(id="p1", name="p1", provider="runpod", status="RUNNING", ssh_host="213.173.104.9", ssh_port=36603)
+    prov.get_instance = MagicMock(side_effect=[inst_proxy, inst_direct])
+
+    res = cli.wait_for_instance_ready(prov, "p1", timeout=30)
+    self.assertEqual(res, inst_direct)
+    self.assertEqual(res.ssh_host, "213.173.104.9")
+    self.assertEqual(res.ssh_port, 36603)
+
+  @patch("time.sleep")
+  @patch("time.time")
+  def test_wait_for_instance_ready_provider_ssh_not_ready_timeout_returns_none(self, mock_time, mock_sleep):
+    from xpu_shell.providers.base import Instance
+    mock_prov = MagicMock()
+    mock_prov.name = "vast"
+    mock_prov.is_ssh_ready.return_value = False
+    mock_time.side_effect = [0, 10, 25]
+    inst_proxy = Instance(id="v1", name="v1", provider="vast", status="RUNNING", ssh_host="placeholder", ssh_port=22)
+    mock_prov.get_instance.return_value = inst_proxy
+
+    res = cli.wait_for_instance_ready(mock_prov, "v1", timeout=20)
+    self.assertIsNone(res)
+
+  @patch("time.sleep")
   def test_wait_for_instance_ready_terminal_failure(self, mock_sleep):
     from xpu_shell.providers.base import Instance
     mock_prov = MagicMock()
