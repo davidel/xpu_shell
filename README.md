@@ -81,6 +81,28 @@ A unified command-line interface to provision, execute, and supervise workloads 
 
 > **Note:** Once installed, both `xpush` and `xpu-shell` are available in your `PATH`.
 
+### AWS & Google Cloud Prerequisites & Permissions
+
+#### AWS (EC2)
+- **Login**: Run `aws configure` (or `aws sso login --profile <name>`), export `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, or use an attached IAM role.
+- **IAM Permissions**:
+  - **Required (EC2)**: `ec2:DescribeInstances`, `ec2:RunInstances`, `ec2:StopInstances`, `ec2:StartInstances`, `ec2:TerminateInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeImages`, `ec2:DescribeSecurityGroups`, `ec2:CreateSecurityGroup`, `ec2:AuthorizeSecurityGroupIngress`, `ec2:DescribeKeyPairs`, `ec2:ImportKeyPair`, `ec2:CreateTags`, `ec2:DescribeRegions` (plus `ec2:DescribeSubnets` if passing `--subnet-id`).
+  - **Optional (Pricing)**: `pricing:GetProducts` so `xpush gpus` displays On-Demand hourly prices (falls back to `N/A` if omitted).
+- **GPU Quota**: New AWS accounts often start with a `0` vCPU limit for GPU (`G` and `P`) instances—request an increase in *AWS Service Quotas* if launching fails due to quota.
+
+#### Google Cloud (Compute Engine)
+- **Login (Application Default Credentials)**:
+  - On a workstation, run `gcloud auth application-default login` (`gcloud auth login` alone only authenticates the `gcloud` CLI, not Python SDKs).
+  - In headless/CI environments, set `export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"`.
+- **Enable APIs**:
+  ```bash
+  gcloud services enable compute.googleapis.com --project "$GOOGLE_CLOUD_PROJECT"
+  # Optional, for GPU hourly pricing in `xpush gpus`:
+  gcloud services enable cloudbilling.googleapis.com --project "$GOOGLE_CLOUD_PROJECT"
+  ```
+- **IAM Roles**: Grant **Compute Instance Admin (v1)** + **Compute Security Admin** (needed to create/reuse the `xpu-shell-allow-ssh` firewall rule), or **Compute Admin**.
+- **GPU Quota**: New GCP projects default to `0` GPU quota—request GPU quota (e.g. `NVIDIA_L4_GPUS`, `NVIDIA_T4_GPUS`, or `GPUS_ALL_REGIONS`) under *IAM & Admin → Quotas*.
+
 
 ---
 
