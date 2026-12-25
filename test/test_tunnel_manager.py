@@ -208,9 +208,9 @@ class TestTunnelCli(unittest.TestCase):
     self.patcher.stop()
     shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-  @patch("xpu_shell.cli.find_ssh_private_key", return_value=None)
-  @patch("xpu_shell.cli.resolve_instance_ssh_endpoint", return_value=("1.2.3.4", 2222))
-  @patch("xpu_shell.cli.start_tunnel_for_pod")
+  @patch("xpu_shell.commands.network.find_ssh_private_key", return_value=None)
+  @patch("xpu_shell.commands.network.resolve_instance_ssh_endpoint", return_value=("1.2.3.4", 2222))
+  @patch("xpu_shell.commands.network.start_tunnel_for_pod")
   def test_cli_tunnel_start_local_spec(self, mock_start, mock_endpoint, mock_key):
     mock_start.return_value = {
       "pid": 12345,
@@ -233,9 +233,9 @@ class TestTunnelCli(unittest.TestCase):
     self.assertEqual(kwargs["remote_port"], 8000)
     self.assertIn("L-8888-8000", buf.getvalue())
 
-  @patch("xpu_shell.cli.find_ssh_private_key", return_value=None)
-  @patch("xpu_shell.cli.resolve_instance_ssh_endpoint", return_value=("1.2.3.4", 2222))
-  @patch("xpu_shell.cli.start_tunnel_for_pod")
+  @patch("xpu_shell.commands.network.find_ssh_private_key", return_value=None)
+  @patch("xpu_shell.commands.network.resolve_instance_ssh_endpoint", return_value=("1.2.3.4", 2222))
+  @patch("xpu_shell.commands.network.start_tunnel_for_pod")
   def test_cli_tunnel_start_remote_spec(self, mock_start, mock_endpoint, mock_key):
     mock_start.return_value = {
       "pid": 12346,
@@ -258,7 +258,7 @@ class TestTunnelCli(unittest.TestCase):
     self.assertEqual(kwargs["remote_port"], 8080)
     self.assertIn("R-3000-8080", buf.getvalue())
 
-  @patch("xpu_shell.cli.list_active_tunnels", return_value=[])
+  @patch("xpu_shell.commands.network.list_active_tunnels", return_value=[])
   def test_cli_tunnel_list_empty(self, mock_list):
     buf = io.StringIO()
     with redirect_stdout(buf):

@@ -265,7 +265,7 @@ class RunPodProvider(BaseProvider):
   def list_templates(self, filter_pattern: Optional[str] = None) -> List[Template]:
     templates: List[Template] = []
     try:
-      from xpu_shell.cli import get_pod_templates
+      from xpu_shell.runpod_helpers import get_pod_templates
       raw_tpls = get_pod_templates()
     except Exception:
       try:

@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import xpu_shell.cli as cli
+import xpu_shell.cli_utils as cli_utils
+import xpu_shell.state as state
 from xpu_shell.providers import (
     get_provider,
     parse_instance_identifier,
@@ -388,8 +390,8 @@ class TestSSHUserPropagation:
     scp_cmd = ssh_runner.build_scp_cmd("/tmp/a", "/tmp/b", "1.2.3.4", 22, ssh_user="ec2-user")
     assert "ec2-user@1.2.3.4:/tmp/b" in scp_cmd
 
-  @patch("xpu_shell.cli.find_ssh_private_key", return_value=None)
-  @patch("xpu_shell.cli.execute_remote_command")
+  @patch("xpu_shell.commands.jobs.find_ssh_private_key", return_value=None)
+  @patch("xpu_shell.commands.jobs.execute_remote_command")
   def test_cli_run_passes_non_root_ssh_user(self, mock_exec_cmd, mock_find_key):
     mock_exec_cmd.return_value = {"job_id": "job-1", "pid": "10", "exit_code": 0}
     fake_prov = MagicMock()
@@ -403,16 +405,17 @@ class TestSSHUserPropagation:
         ssh_port=22,
         ssh_user="ubuntu",
     )
-    cli._SSH_USER_CACHE.clear()
+    cli_utils._SSH_USER_CACHE.clear()
 
     with patch("xpu_shell.cli.resolve_provider", return_value=fake_prov), \
+         patch("xpu_shell.cli_utils.resolve_provider", return_value=fake_prov), \
          patch.object(sys, "argv", ["cli.py", "run", "-p", "i-0123456789abcdef0", "nvidia-smi"]):
       cli.main()
 
     assert mock_exec_cmd.call_args.kwargs["ssh_user"] == "ubuntu"
 
   @patch("subprocess.run")
-  @patch("xpu_shell.cli.find_ssh_private_key", return_value=None)
+  @patch("xpu_shell.commands.files.find_ssh_private_key", return_value=None)
   def test_cli_cp_uses_non_root_ssh_user(self, mock_find_key, mock_subproc):
     mock_subproc.return_value = MagicMock(returncode=0)
     fake_prov = MagicMock()
@@ -428,6 +431,7 @@ class TestSSHUserPropagation:
     )
 
     with patch("xpu_shell.cli.resolve_provider", return_value=fake_prov), \
+         patch("xpu_shell.commands.files.resolve_provider", return_value=fake_prov), \
          patch.object(sys, "argv", ["cli.py", "cp", "/tmp/local.txt", "my-vm:/tmp/remote.txt"]):
       cli.main()
 
@@ -531,26 +535,26 @@ class TestCrossRegionInstanceContext:
 class TestInstanceStack:
 
   def test_stack_push_promote_and_pop_on_terminate(self):
-    cli.save_last_pod_id("xpu-first")
-    cli.save_last_pod_id("xpu-second")
-    cli.save_last_pod_id("xpu-third")
-    assert cli.get_last_pod_id() == "xpu-third"
+    state.save_last_pod_id("xpu-first")
+    state.save_last_pod_id("xpu-second")
+    state.save_last_pod_id("xpu-third")
+    assert state.get_last_pod_id() == "xpu-third"
 
     # Explicitly specifying xpu-first in another command promotes it to top of stack
     args = argparse.Namespace(pod="xpu-first", pod_id=None)
-    assert cli.resolve_pod_id(args) == "xpu-first"
-    assert cli.get_last_pod_id() == "xpu-first"
+    assert state.resolve_pod_id(args) == "xpu-first"
+    assert state.get_last_pod_id() == "xpu-first"
 
     # Terminating top of stack pops it, making xpu-third the new top
-    cli.clear_last_pod_id_if_match("xpu-first")
-    assert cli.get_last_pod_id() == "xpu-third"
+    state.clear_last_pod_id_if_match("xpu-first")
+    assert state.get_last_pod_id() == "xpu-third"
 
     # Terminating non-top removes it cleanly, keeping xpu-third on top
-    cli.clear_last_pod_id_if_match("xpu-second")
-    assert cli.get_last_pod_id() == "xpu-third"
+    state.clear_last_pod_id_if_match("xpu-second")
+    assert state.get_last_pod_id() == "xpu-third"
 
     # Terminating last remaining item clears the stack
-    cli.clear_last_pod_id_if_match("xpu-third")
-    assert cli.get_last_pod_id() is None
+    state.clear_last_pod_id_if_match("xpu-third")
+    assert state.get_last_pod_id() is None
 
 

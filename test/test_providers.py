@@ -8,6 +8,11 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import xpu_shell.cli as cli
+import xpu_shell.cli_utils as cli_utils
+import xpu_shell.container_setup as setup_mod
+import xpu_shell.runpod_helpers as rp_mod
+import xpu_shell.state as state_mod
+import xpu_shell.providers as providers_mod
 
 
 from xpu_shell.providers import (
@@ -491,7 +496,7 @@ class TestVastProvider(BaseProviderTestCase):
 
 class TestVastCLIIntegration(BaseProviderTestCase):
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   @patch("sys.stdout")
   def test_vast_cli_list(self, mock_stdout, mock_resolve_prov):
     mock_prov = MagicMock()
@@ -520,7 +525,7 @@ class TestVastCLIIntegration(BaseProviderTestCase):
     self.assertIn("vast-node", output)
     self.assertIn("ssh.vast.ai:2222", output)
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   def test_vast_cli_stop(self, mock_resolve_prov):
     mock_prov = MagicMock()
     mock_prov.name = "vast"
@@ -532,7 +537,7 @@ class TestVastCLIIntegration(BaseProviderTestCase):
 
     mock_prov.stop_instance.assert_called_once_with("12345")
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   def test_vast_cli_terminate(self, mock_resolve_prov):
     mock_prov = MagicMock()
     mock_prov.name = "vast"
@@ -544,9 +549,9 @@ class TestVastCLIIntegration(BaseProviderTestCase):
 
     mock_prov.terminate_instance.assert_called_once_with("12345")
 
-  @patch("xpu_shell.cli.execute_remote_script")
-  @patch("xpu_shell.cli.resolve_instance_ssh_endpoint")
-  @patch("xpu_shell.cli.find_ssh_private_key")
+  @patch("xpu_shell.commands.jobs.execute_remote_script")
+  @patch("xpu_shell.commands.jobs.resolve_instance_ssh_endpoint")
+  @patch("xpu_shell.commands.jobs.find_ssh_private_key")
   def test_vast_cli_exec(self, mock_key, mock_endpoint, mock_exec):
     mock_endpoint.return_value = ("ssh.vast.ai", 2222)
     mock_key.return_value = None
@@ -568,7 +573,7 @@ class TestVastCLIIntegration(BaseProviderTestCase):
     self.assertEqual(mock_exec.call_args[1]["host"], "ssh.vast.ai")
     self.assertEqual(mock_exec.call_args[1]["port"], 2222)
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   def test_vast_cli_info(self, mock_resolve_prov):
     mock_prov = MagicMock()
     mock_prov.name = "vast"
@@ -613,7 +618,7 @@ class TestVastCLIIntegration(BaseProviderTestCase):
     self.assertIn("ssh2.vast.ai:22516", output)
     self.assertIn("California, US", output)
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   def test_vast_cli_info_json(self, mock_resolve_prov):
     mock_prov = MagicMock()
     mock_prov.name = "vast"
@@ -635,7 +640,7 @@ class TestVastCLIIntegration(BaseProviderTestCase):
     mock_print.assert_called_once()
     self.assertIn('"id": 58842137', mock_print.call_args[0][0])
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.catalog.resolve_provider")
   @patch("sys.stdout")
   def test_vast_cli_gpus(self, mock_stdout, mock_resolve_prov):
     mock_prov = MagicMock()
@@ -662,7 +667,7 @@ class TestVastCLIIntegration(BaseProviderTestCase):
     self.assertIn("$0.29/hr", output)
     self.assertIn("12 offers", output)
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.catalog.resolve_provider")
   @patch("sys.stdout")
   def test_vast_cli_gpus_expand(self, mock_stdout, mock_resolve_prov):
     mock_prov = MagicMock()
@@ -776,9 +781,9 @@ class TestVastCLIIntegration(BaseProviderTestCase):
 
   @patch("xpu_shell.providers.vast_provider.VastProvider.create_instance")
   @patch("xpu_shell.providers.vast_provider.VastProvider.get_instance")
-  @patch("xpu_shell.cli.wait_for_ssh")
-  @patch("xpu_shell.cli.find_ssh_private_key")
-  @patch("xpu_shell.cli.get_ssh_key")
+  @patch("xpu_shell.commands.instances.wait_for_ssh")
+  @patch("xpu_shell.commands.instances.find_ssh_private_key")
+  @patch("xpu_shell.commands.instances.get_ssh_key")
   @patch("time.sleep")
   def test_create_with_offer_id_auto_detects_vast(self, mock_sleep, mock_ssh_key, mock_find_priv, mock_wait_ssh, mock_get_inst, mock_create_inst):
     mock_ssh_key.return_value = "ssh-rsa fake_public_key"
@@ -802,9 +807,9 @@ class TestVastCLIIntegration(BaseProviderTestCase):
 
   @patch("xpu_shell.providers.vast_provider.VastProvider.create_instance")
   @patch("xpu_shell.providers.vast_provider.VastProvider.get_instance")
-  @patch("xpu_shell.cli.wait_for_ssh")
-  @patch("xpu_shell.cli.find_ssh_private_key")
-  @patch("xpu_shell.cli.get_ssh_key")
+  @patch("xpu_shell.commands.instances.wait_for_ssh")
+  @patch("xpu_shell.commands.instances.find_ssh_private_key")
+  @patch("xpu_shell.commands.instances.get_ssh_key")
   @patch("time.sleep")
   def test_create_without_image_name_passes_none_to_vast_provider(self, mock_sleep, mock_ssh_key, mock_find_priv, mock_wait_ssh, mock_get_inst, mock_create_inst):
     mock_ssh_key.return_value = "ssh-rsa fake_public_key"
@@ -1184,7 +1189,7 @@ class TestSpheronProvider(BaseProviderTestCase):
           cli.main()
         self.assertEqual(ctx.exception.code, 2)
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.catalog.resolve_provider")
   @patch("sys.stdout")
   def test_spheron_cli_gpus(self, mock_stdout, mock_resolve_prov):
     mock_prov = MagicMock()
@@ -1213,10 +1218,10 @@ class TestSpheronProvider(BaseProviderTestCase):
 
   @patch("xpu_shell.providers.spheron_provider.SpheronProvider.create_instance")
   @patch("xpu_shell.providers.spheron_provider.SpheronProvider.get_instance")
-  @patch("xpu_shell.cli.run_container_setup")
-  @patch("xpu_shell.cli.wait_for_ssh")
-  @patch("xpu_shell.cli.find_ssh_private_key")
-  @patch("xpu_shell.cli.get_ssh_key")
+  @patch("xpu_shell.commands.instances.run_container_setup")
+  @patch("xpu_shell.commands.instances.wait_for_ssh")
+  @patch("xpu_shell.commands.instances.find_ssh_private_key")
+  @patch("xpu_shell.commands.instances.get_ssh_key")
   @patch("time.sleep")
   def test_create_with_ssh_key_id_auto_detects_spheron(self, mock_sleep, mock_ssh_key, mock_find_priv, mock_wait_ssh, mock_setup, mock_get_inst, mock_create_inst):
     mock_ssh_key.return_value = "ssh-rsa fake_public_key"
@@ -1239,7 +1244,7 @@ class TestSpheronProvider(BaseProviderTestCase):
     self.assertEqual(mock_create_inst.call_args[1]["ssh_key_id"], "spheron-key-999")
     self.assertIsNone(mock_create_inst.call_args[1]["image_name"])
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   def test_spheron_cli_info(self, mock_resolve_prov):
     mock_prov = MagicMock()
     mock_prov.name = "spheron"
@@ -1275,7 +1280,7 @@ class TestSpheronProvider(BaseProviderTestCase):
     self.assertIn("ssh.spheron.ai:22", output)
     self.assertIn("us-east-1", output)
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   def test_spheron_cli_info_json(self, mock_resolve_prov):
     mock_prov = MagicMock()
     mock_prov.name = "spheron"
@@ -1525,7 +1530,7 @@ class TestCloudRiftProvider(BaseProviderTestCase):
     self.assertEqual(templates[0].id, "template:ubuntu-22.04")
     self.assertEqual(templates[0].provider, "cloudrift")
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   def test_cloudrift_cli_info(self, mock_resolve_prov):
     mock_prov = MagicMock()
     mock_prov.name = "cloudrift"
@@ -1803,7 +1808,7 @@ class TestCloudRiftProvider(BaseProviderTestCase):
     self.assertEqual(templates[0].image_name, "daturaai/pytorch:latest")
     self.assertEqual(templates[0].provider, "lium")
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   def test_lium_cli_info(self, mock_resolve_prov):
     mock_prov = MagicMock()
     mock_prov.name = "lium"
@@ -1842,51 +1847,51 @@ class TestCloudRiftProvider(BaseProviderTestCase):
 class TestDurationAndExpiration(BaseProviderTestCase):
 
   def test_parse_duration_hours(self):
-    self.assertEqual(cli.parse_duration_hours("24h"), 24.0)
-    self.assertEqual(cli.parse_duration_hours("24 hours"), 24.0)
-    self.assertEqual(cli.parse_duration_hours("7d"), 168.0)
-    self.assertEqual(cli.parse_duration_hours("2 days"), 48.0)
-    self.assertEqual(cli.parse_duration_hours("1w"), 168.0)
-    self.assertEqual(cli.parse_duration_hours("2 weeks"), 336.0)
-    self.assertAlmostEqual(cli.parse_duration_hours("30m"), 0.5)
-    self.assertEqual(cli.parse_duration_hours(48), 48.0)
-    self.assertEqual(cli.parse_duration_hours(12.5), 12.5)
+    self.assertEqual(providers_mod.parse_duration_hours("24h"), 24.0)
+    self.assertEqual(providers_mod.parse_duration_hours("24 hours"), 24.0)
+    self.assertEqual(providers_mod.parse_duration_hours("7d"), 168.0)
+    self.assertEqual(providers_mod.parse_duration_hours("2 days"), 48.0)
+    self.assertEqual(providers_mod.parse_duration_hours("1w"), 168.0)
+    self.assertEqual(providers_mod.parse_duration_hours("2 weeks"), 336.0)
+    self.assertAlmostEqual(providers_mod.parse_duration_hours("30m"), 0.5)
+    self.assertEqual(providers_mod.parse_duration_hours(48), 48.0)
+    self.assertEqual(providers_mod.parse_duration_hours(12.5), 12.5)
 
     with self.assertRaises(ValueError):
-      cli.parse_duration_hours(None)
+      providers_mod.parse_duration_hours(None)
     with self.assertRaises(ValueError):
-      cli.parse_duration_hours(0)
+      providers_mod.parse_duration_hours(0)
     with self.assertRaises(ValueError):
-      cli.parse_duration_hours(-5)
+      providers_mod.parse_duration_hours(-5)
     with self.assertRaises(ValueError):
-      cli.parse_duration_hours("invalid")
+      providers_mod.parse_duration_hours("invalid")
 
   def test_format_duration_hours(self):
-    self.assertEqual(cli.format_duration_hours(None), "N/A")
-    self.assertEqual(cli.format_duration_hours(0), "Expired")
-    self.assertEqual(cli.format_duration_hours(-1), "Expired")
-    self.assertEqual(cli.format_duration_hours(24.0), "24h")
-    self.assertEqual(cli.format_duration_hours(4.5), "4.5h")
+    self.assertEqual(providers_mod.format_duration_hours(None), "N/A")
+    self.assertEqual(providers_mod.format_duration_hours(0), "Expired")
+    self.assertEqual(providers_mod.format_duration_hours(-1), "Expired")
+    self.assertEqual(providers_mod.format_duration_hours(24.0), "24h")
+    self.assertEqual(providers_mod.format_duration_hours(4.5), "4.5h")
 
   def test_format_expiration(self):
     now = time.time()
     future_ts = now + 48 * 3600
-    res = cli.format_expiration(future_ts, now_ts=now)
+    res = providers_mod.format_expiration(future_ts, now_ts=now)
     self.assertIsNotNone(res)
     self.assertIn("UTC", res)
     self.assertIn("48 hours remaining", res)
 
     past_ts = now - 3600
-    res_past = cli.format_expiration(past_ts, now_ts=now)
+    res_past = providers_mod.format_expiration(past_ts, now_ts=now)
     self.assertIsNotNone(res_past)
     self.assertIn("(expired)", res_past)
 
     # Distant future (> 5 years)
     distant_ts = now + 10 * 365 * 86400
-    self.assertIsNone(cli.format_expiration(distant_ts, now_ts=now))
+    self.assertIsNone(providers_mod.format_expiration(distant_ts, now_ts=now))
 
     # None or empty
-    self.assertIsNone(cli.format_expiration(None))
+    self.assertIsNone(providers_mod.format_expiration(None))
 
   @patch("requests.Session.request")
   def test_vast_search_offers_with_min_duration(self, mock_req):
@@ -1965,7 +1970,7 @@ class TestDurationAndExpiration(BaseProviderTestCase):
     self.assertIn("maxDurationHours", gpus[0])
     self.assertAlmostEqual(gpus[0]["maxDurationHours"], 72.0, delta=0.5)
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.instances.resolve_provider")
   @patch("builtins.print")
   def test_vast_cli_info_shows_expiration(self, mock_print, mock_resolve_prov):
     now = time.time()
@@ -2004,7 +2009,7 @@ class TestDurationAndExpiration(BaseProviderTestCase):
     self.assertIn("UTC", output)
     self.assertIn("hours remaining", output)
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.catalog.resolve_provider")
   @patch("builtins.print")
   def test_vast_cli_gpus_shows_max_duration_without_expand(self, mock_print, mock_resolve_prov):
     mock_prov = MagicMock()
@@ -2033,7 +2038,7 @@ class TestDurationAndExpiration(BaseProviderTestCase):
     header_idx = next(i for i, line in enumerate(printed_lines) if "MAX DURATION" in line)
     self.assertEqual(printed_lines[header_idx + 1], "-" * len(printed_lines[header_idx]))
 
-  @patch("xpu_shell.cli.resolve_provider")
+  @patch("xpu_shell.commands.catalog.resolve_provider")
   @patch("builtins.print")
   def test_vast_cli_gpus_shows_max_duration_with_expand(self, mock_print, mock_resolve_prov):
     mock_prov = MagicMock()
@@ -2068,10 +2073,10 @@ class TestDurationAndExpiration(BaseProviderTestCase):
 
   @patch("xpu_shell.providers.vast_provider.VastProvider.create_instance")
   @patch("xpu_shell.providers.vast_provider.VastProvider.get_instance")
-  @patch("xpu_shell.cli.wait_for_instance_ready")
-  @patch("xpu_shell.cli.wait_for_ssh")
-  @patch("xpu_shell.cli.find_ssh_private_key")
-  @patch("xpu_shell.cli.get_ssh_key")
+  @patch("xpu_shell.commands.instances.wait_for_instance_ready")
+  @patch("xpu_shell.commands.instances.wait_for_ssh")
+  @patch("xpu_shell.commands.instances.find_ssh_private_key")
+  @patch("xpu_shell.commands.instances.get_ssh_key")
   def test_create_with_min_duration_passes_to_vast_provider(self, mock_ssh_key, mock_find_priv, mock_wait_ssh, mock_wait_inst, mock_get_inst, mock_create_inst):
     mock_ssh_key.return_value = "ssh-rsa fake_public_key"
     fake_inst = Instance(
