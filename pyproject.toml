@@ -17,6 +17,9 @@ classifiers = [
 dependencies = [
     "runpod",
     "requests",
+    "boto3",
+    "google-cloud-compute",
+    "google-cloud-billing",
 ]
 
 [project.urls]

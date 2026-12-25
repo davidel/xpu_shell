@@ -99,11 +99,33 @@ def get_last_pod_id_file():
   return LAST_POD_ID_FILE
 
 
-def save_last_pod_id(pod_id, provider=None):
+def _read_pod_stack():
   try:
     target_file = get_last_pod_id_file()
-    target_file.parent.mkdir(parents=True, exist_ok=True)
-    target_file.write_text(str(pod_id).strip())
+    if target_file.exists():
+      return [line.strip() for line in target_file.read_text().splitlines() if line.strip()]
+  except Exception:
+    pass
+  return []
+
+
+def _write_pod_stack(stack):
+  target_file = get_last_pod_id_file()
+  if not stack:
+    target_file.unlink(missing_ok=True)
+    return
+  target_file.parent.mkdir(parents=True, exist_ok=True)
+  target_file.write_text("\n".join(stack[:50]))
+
+
+def save_last_pod_id(pod_id, provider=None):
+  try:
+    pid = str(pod_id).strip()
+    if not pid:
+      return
+    stack = [item for item in _read_pod_stack() if item != pid]
+    stack.insert(0, pid)
+    _write_pod_stack(stack)
     if provider:
       save_last_provider(provider)
   except Exception:
@@ -111,22 +133,22 @@ def save_last_pod_id(pod_id, provider=None):
 
 
 def get_last_pod_id():
-  try:
-    target_file = get_last_pod_id_file()
-    if target_file.exists():
-      pid = target_file.read_text().strip()
-      if pid:
-        return pid
-  except Exception:
-    pass
-  return None
+  stack = _read_pod_stack()
+  return stack[0] if stack else None
 
 
 def clear_last_pod_id_if_match(pod_id):
   try:
-    target_file = get_last_pod_id_file()
-    if target_file.exists() and target_file.read_text().strip() == str(pod_id).strip():
-      target_file.unlink(missing_ok=True)
+    pid = str(pod_id).strip()
+    stack = _read_pod_stack()
+    if pid in stack:
+      new_stack = [item for item in stack if item != pid]
+      _write_pod_stack(new_stack)
+      if new_stack:
+        from xpu_shell.providers.base import get_instance_context
+        ctx_prov = get_instance_context(new_stack[0]).get("provider")
+        if ctx_prov:
+          save_last_provider(ctx_prov)
   except Exception:
     pass
 
@@ -202,9 +224,11 @@ def clear_pending_setup(pod_id):
 
 
 def resolve_pod_id(args):
-  pod_id = getattr(args, "pod", None) or getattr(args, "pod_id", None)
-  if not pod_id:
-    pod_id = get_last_pod_id()
+  explicit_pod_id = getattr(args, "pod", None) or getattr(args, "pod_id", None)
+  if explicit_pod_id:
+    save_last_pod_id(explicit_pod_id)
+    return explicit_pod_id
+  pod_id = get_last_pod_id()
   if not pod_id:
     fatal(
         f"No pod ID specified and no previous pod ID found in {get_last_pod_id_file()}. "
@@ -629,6 +653,9 @@ def get_pod_ssh_endpoint(pod_info):
   return ssh_host, ssh_port
 
 
+_SSH_USER_CACHE = {}
+
+
 def resolve_instance_ssh_endpoint(target_pod_id, args, verbose=False):
   if verbose:
     print(f"Fetching connection details for pod '{target_pod_id}'...", file=sys.stderr)
@@ -641,16 +668,33 @@ def resolve_instance_ssh_endpoint(target_pod_id, args, verbose=False):
     if not pod_info:
       fatal(f"Pod '{target_pod_id}' not found.", FileNotFoundError)
     ssh_host, ssh_port = get_pod_ssh_endpoint(pod_info)
+    _SSH_USER_CACHE[str(target_pod_id)] = "root"
   else:
     try:
       inst = provider.get_instance(target_pod_id)
       ssh_host, ssh_port = inst.ssh_host, inst.ssh_port
+      _SSH_USER_CACHE[str(target_pod_id)] = getattr(inst, "ssh_user", None) or "root"
     except Exception as e:
       fatal(f"Failed to fetch instance info: {e}", exc=e.__class__)
 
   if not ssh_host or not ssh_port or ssh_port == "unknown":
     fatal(f"Could not resolve SSH endpoint for pod '{target_pod_id}'. Is the pod running and exposing port 22?")
   return ssh_host, ssh_port
+
+
+def resolve_instance_ssh_user(target_pod_id, args):
+  if str(target_pod_id) in _SSH_USER_CACHE:
+    return _SSH_USER_CACHE[str(target_pod_id)]
+  provider = resolve_provider(args=args, instance_id=target_pod_id)
+  if provider.name == "runpod":
+    return "root"
+  try:
+    inst = provider.get_instance(target_pod_id)
+    user = getattr(inst, "ssh_user", None) or "root"
+    _SSH_USER_CACHE[str(target_pod_id)] = user
+    return user
+  except Exception:
+    return "root"
 
 
 BOOTING_STATUSES = {"CREATING", "INITIALIZING", "PENDING", "STARTING", "DEPLOYING"}
@@ -910,6 +954,72 @@ def cmd_create(args):
     if not inst:
       return
     ssh_host, ssh_port = inst.ssh_host, inst.ssh_port
+  elif provider.name == "aws":
+    print(f"Launching AWS EC2 instance '{args.name}'...")
+    try:
+      disk_total = float(args.container_disk_size) + float(args.volume_size or 0)
+      inst = provider.create_instance(
+          name=args.name,
+          gpu_name=args.gpu_type,
+          image_name=image_name,
+          template_id=template_id,
+          disk_gb=int(disk_total),
+          env=container_env,
+          ssh_public_key=ssh_public_key,
+          region=getattr(args, "region", None),
+          instance_type=getattr(args, "instance_type", None),
+          subnet_id=getattr(args, "subnet_id", None),
+          security_group_id=getattr(args, "security_group_id", None),
+          aws_profile=getattr(args, "aws_profile", None),
+          spot=getattr(args, "spot", False),
+          gpu_count=args.gpu_count
+      )
+    except Exception as e:
+      fatal(f"Failed to create AWS EC2 instance: {e}", exc=e.__class__)
+
+    save_last_pod_id(inst.id)
+    save_last_provider("aws")
+    if has_setup:
+      save_pending_setup(inst.id, container_disk_setup)
+
+    print("Waiting for instance to initialize...")
+    poll_timeout = getattr(args, "ssh_timeout", 900)
+    inst = wait_for_instance_ready(provider, inst.id, timeout=poll_timeout, verbose=getattr(args, "verbose", False))
+    if not inst:
+      return
+    ssh_host, ssh_port = inst.ssh_host, inst.ssh_port
+  elif provider.name == "gcp":
+    print(f"Launching GCP Compute Engine instance '{args.name}'...")
+    try:
+      disk_total = float(args.container_disk_size) + float(args.volume_size or 0)
+      inst = provider.create_instance(
+          name=args.name,
+          gpu_name=args.gpu_type,
+          image_name=image_name,
+          template_id=template_id,
+          disk_gb=int(disk_total),
+          env=container_env,
+          ssh_public_key=ssh_public_key,
+          project=getattr(args, "project", None),
+          zone=getattr(args, "zone", None),
+          machine_type=getattr(args, "machine_type", None),
+          spot=getattr(args, "spot", False),
+          gpu_count=args.gpu_count
+      )
+    except Exception as e:
+      fatal(f"Failed to create GCP Compute Engine instance: {e}", exc=e.__class__)
+
+    save_last_pod_id(inst.id)
+    save_last_provider("gcp")
+    if has_setup:
+      save_pending_setup(inst.id, container_disk_setup)
+
+    print("Waiting for instance to initialize...")
+    poll_timeout = getattr(args, "ssh_timeout", 900)
+    inst = wait_for_instance_ready(provider, inst.id, timeout=poll_timeout, verbose=getattr(args, "verbose", False))
+    if not inst:
+      return
+    ssh_host, ssh_port = inst.ssh_host, inst.ssh_port
   else:
     # Launch Pod on RunPod
     print(f"Launching RunPod instance '{args.name}'...")
@@ -963,6 +1073,7 @@ def cmd_create(args):
     ssh_host, ssh_port = inst.ssh_host, inst.ssh_port
 
 
+  ssh_user = getattr(inst, "ssh_user", None) or "root" if "inst" in locals() and inst else "root"
   ssh_config = getattr(args, "ssh_config", None)
   resolved_cfg = resolve_ssh_config(ssh_config)
   ssh_config_flag = f"-F {resolved_cfg} " if resolved_cfg else ""
@@ -976,7 +1087,8 @@ def cmd_create(args):
       private_key_path=priv_key,
       timeout=getattr(args, "ssh_timeout", 180),
       ssh_config_path=ssh_config,
-      verbose=verbose
+      verbose=verbose,
+      **({"ssh_user": ssh_user} if ssh_user != "root" else {})
   )
 
   has_setup = bool(
@@ -1010,7 +1122,8 @@ def cmd_create(args):
         ssh_port,
         sentinel_cmd,
         private_key_path=priv_key,
-        ssh_config_path=ssh_config
+        ssh_config_path=ssh_config,
+        **({"ssh_user": ssh_user} if ssh_user != "root" else {})
     )
     subprocess.run(cmd, capture_output=True, text=True)
 
@@ -1056,7 +1169,7 @@ def cmd_create(args):
         print(f"Warning: Failed to auto-start auth proxy: {e}", file=sys.stderr)
 
   print(f"\nPod is ready! Connect via SSH:")
-  print(f"ssh {ssh_config_flag}-p {ssh_port} root@{ssh_host}")
+  print(f"ssh {ssh_config_flag}-p {ssh_port} {ssh_user}@{ssh_host}")
 
 
 def cmd_wait(args):
@@ -1074,6 +1187,7 @@ def cmd_wait(args):
 
   ssh_host = inst.ssh_host
   ssh_port = inst.ssh_port
+  ssh_user = getattr(inst, "ssh_user", None) or "root"
   priv_key = find_ssh_private_key(getattr(args, "ssh_key_path", None), getattr(args, "ssh_private_key_path", None))
   ssh_config = getattr(args, "ssh_config", None)
 
@@ -1084,7 +1198,8 @@ def cmd_wait(args):
       private_key_path=priv_key,
       timeout=timeout,
       ssh_config_path=ssh_config,
-      verbose=verbose
+      verbose=verbose,
+      **({"ssh_user": ssh_user} if ssh_user != "root" else {})
   )
 
   # Check if setup has already been done
@@ -1094,7 +1209,8 @@ def cmd_wait(args):
       ssh_port,
       check_cmd,
       private_key_path=priv_key,
-      ssh_config_path=ssh_config
+      ssh_config_path=ssh_config,
+      **({"ssh_user": ssh_user} if ssh_user != "root" else {})
   )
   check_res = subprocess.run(ssh_check, capture_output=True, text=True)
   if check_res.returncode == 0:
@@ -1121,7 +1237,8 @@ def cmd_wait(args):
           ssh_port,
           sentinel_cmd,
           private_key_path=priv_key,
-          ssh_config_path=ssh_config
+          ssh_config_path=ssh_config,
+          **({"ssh_user": ssh_user} if ssh_user != "root" else {})
       )
       subprocess.run(cmd, capture_output=True, text=True)
       print(f"Container environment setup initialized on {unit_name} '{target_pod_id}'.")
@@ -1130,15 +1247,20 @@ def cmd_wait(args):
   ssh_config_flag = f"-F {resolved_cfg} " if resolved_cfg else ""
   key_flag = f"-i {priv_key} " if priv_key else ""
   print(f"\n{unit_name.capitalize()} is ready! Connect via SSH:")
-  print(f"ssh {ssh_config_flag}{key_flag}-p {ssh_port} root@{ssh_host}")
+  print(f"ssh {ssh_config_flag}{key_flag}-p {ssh_port} {ssh_user}@{ssh_host}")
 
 
 def cmd_exec(args):
   if getattr(args, "maybe_script", None):
     target_pod_id = getattr(args, "pod", None) or args.script_or_pod
     script_path = args.maybe_script
+    if target_pod_id:
+      save_last_pod_id(target_pod_id)
   else:
-    target_pod_id = getattr(args, "pod", None) or get_last_pod_id()
+    explicit_pod = getattr(args, "pod", None)
+    if explicit_pod:
+      save_last_pod_id(explicit_pod)
+    target_pod_id = explicit_pod or get_last_pod_id()
     script_path = getattr(args, "script_or_pod", None) or getattr(args, "script", None)
 
   if not target_pod_id:
@@ -1149,6 +1271,7 @@ def cmd_exec(args):
 
   verbose = getattr(args, "verbose", False)
   ssh_host, ssh_port = resolve_instance_ssh_endpoint(target_pod_id, args, verbose=verbose)
+  ssh_user = resolve_instance_ssh_user(target_pod_id, args)
 
 
   priv_key = find_ssh_private_key(None, getattr(args, "ssh_private_key_path", None))
@@ -1183,7 +1306,8 @@ def cmd_exec(args):
       ssh_timeout=getattr(args, "ssh_timeout", 180),
       ssh_config_path=getattr(args, "ssh_config", None),
       extra_env=extra_env if extra_env else None,
-      verbose=verbose
+      verbose=verbose,
+      **({"ssh_user": ssh_user} if ssh_user != "root" else {})
   )
   if getattr(args, "detach", False) and res.get("job_id"):
     save_last_job_id(res["job_id"])
@@ -1203,6 +1327,7 @@ def cmd_run(args):
 
   verbose = getattr(args, "verbose", False)
   ssh_host, ssh_port = resolve_instance_ssh_endpoint(target_pod_id, args, verbose=verbose)
+  ssh_user = resolve_instance_ssh_user(target_pod_id, args)
 
 
   priv_key = find_ssh_private_key(None, getattr(args, "ssh_private_key_path", None))
@@ -1237,7 +1362,8 @@ def cmd_run(args):
       ssh_config_path=getattr(args, "ssh_config", None),
       extra_env=extra_env if extra_env else None,
       use_shell=getattr(args, "use_shell", False),
-      verbose=verbose
+      verbose=verbose,
+      **({"ssh_user": ssh_user} if ssh_user != "root" else {})
   )
   if getattr(args, "detach", False) and res.get("job_id"):
     save_last_job_id(res["job_id"])
@@ -1280,6 +1406,8 @@ def cmd_cp(args):
       pod_id_from_path = prefix
       break
 
+  if pod_id_from_path:
+    save_last_pod_id(pod_id_from_path)
   target_pod_id = pod_id_from_path or resolve_pod_id(args)
 
   if not getattr(args, "quiet", False):
@@ -1295,10 +1423,12 @@ def cmd_cp(args):
       fatal(f"Pod '{target_pod_id}' not found.", FileNotFoundError)
 
     ssh_host, ssh_port = get_pod_ssh_endpoint(pod_info)
+    ssh_user = "root"
   else:
     try:
       inst = provider.get_instance(target_pod_id)
       ssh_host, ssh_port = inst.ssh_host, inst.ssh_port
+      ssh_user = getattr(inst, "ssh_user", None) or "root"
     except Exception as e:
       fatal(f"Failed to fetch instance info: {e}", exc=e.__class__)
 
@@ -1313,13 +1443,13 @@ def cmd_cp(args):
   for s in sources:
     if is_remote_path(s):
       _, rem_path = s.split(":", 1)
-      transformed_sources.append(f"root@{ssh_host}:{rem_path}")
+      transformed_sources.append(f"{ssh_user}@{ssh_host}:{rem_path}")
     else:
       transformed_sources.append(s)
 
   if dest_is_remote:
     _, rem_path = dest.split(":", 1)
-    transformed_dest = f"root@{ssh_host}:{rem_path}"
+    transformed_dest = f"{ssh_user}@{ssh_host}:{rem_path}"
   else:
     transformed_dest = dest
 
@@ -1381,10 +1511,12 @@ def cmd_ps(args):
       fatal(f"Pod '{target_pod_id}' not found.", FileNotFoundError)
 
     ssh_host, ssh_port = get_pod_ssh_endpoint(pod_info)
+    ssh_user = "root"
   else:
     try:
       inst = provider.get_instance(target_pod_id)
       ssh_host, ssh_port = inst.ssh_host, inst.ssh_port
+      ssh_user = getattr(inst, "ssh_user", None) or "root"
     except Exception as e:
       fatal(f"Failed to fetch instance info: {e}", exc=e.__class__)
 
@@ -1397,7 +1529,8 @@ def cmd_ps(args):
       ssh_host,
       ssh_port,
       private_key_path=priv_key,
-      ssh_config_path=getattr(args, "ssh_config", None)
+      ssh_config_path=getattr(args, "ssh_config", None),
+      **({"ssh_user": ssh_user} if ssh_user != "root" else {})
   )
 
   if not jobs:
@@ -1423,13 +1556,16 @@ def cmd_logs(args):
   explicit_job = getattr(args, "job", None)
   if getattr(args, "pod", None):
     target_pod_id = args.pod
+    save_last_pod_id(target_pod_id)
     job_id = explicit_job or getattr(args, "arg1", None)
   elif getattr(args, "arg2", None):
     target_pod_id = args.arg1
+    save_last_pod_id(target_pod_id)
     job_id = explicit_job or args.arg2
   elif getattr(args, "arg1", None):
     if explicit_job:
       target_pod_id = args.arg1
+      save_last_pod_id(target_pod_id)
       job_id = explicit_job
     else:
       last_id = get_last_pod_id()
@@ -1438,6 +1574,7 @@ def cmd_logs(args):
         job_id = args.arg1
       else:
         target_pod_id = args.arg1
+        save_last_pod_id(target_pod_id)
         job_id = None
   else:
     target_pod_id = get_last_pod_id()
@@ -1456,6 +1593,7 @@ def cmd_logs(args):
 
   verbose = getattr(args, "verbose", False)
   ssh_host, ssh_port = resolve_instance_ssh_endpoint(target_pod_id, args, verbose=verbose)
+  ssh_user = resolve_instance_ssh_user(target_pod_id, args)
 
   priv_key = find_ssh_private_key(None, getattr(args, "ssh_private_key_path", None))
   view_remote_logs(
@@ -1466,7 +1604,8 @@ def cmd_logs(args):
       follow=args.follow,
       private_key_path=priv_key,
       ssh_config_path=getattr(args, "ssh_config", None),
-      verbose=getattr(args, "verbose", False)
+      verbose=getattr(args, "verbose", False),
+      **({"ssh_user": ssh_user} if ssh_user != "root" else {})
   )
 
 
@@ -1483,6 +1622,9 @@ def cmd_kill(args):
       target_pod_id = target_pod_id or args.target_or_pod
     else:
       target = args.target_or_pod
+
+  if target_pod_id:
+    save_last_pod_id(target_pod_id)
 
   if not target:
     target = get_last_job_id()
@@ -1504,6 +1646,7 @@ def cmd_kill(args):
 
   verbose = getattr(args, "verbose", False)
   ssh_host, ssh_port = resolve_instance_ssh_endpoint(target_pod_id, args, verbose=verbose)
+  ssh_user = resolve_instance_ssh_user(target_pod_id, args)
 
 
   priv_key = find_ssh_private_key(None, getattr(args, "ssh_private_key_path", None))
@@ -1514,7 +1657,8 @@ def cmd_kill(args):
       signal_name=args.signal,
       timeout=getattr(args, "timeout", 30.0),
       private_key_path=priv_key,
-      ssh_config_path=getattr(args, "ssh_config", None)
+      ssh_config_path=getattr(args, "ssh_config", None),
+      **({"ssh_user": ssh_user} if ssh_user != "root" else {})
   )
   clear_last_job_id_if_match(target)
 
@@ -1981,9 +2125,10 @@ def cmd_info(args):
 
     ssh_host = inst.ssh_host
     ssh_port = inst.ssh_port
+    ssh_user = getattr(inst, "ssh_user", None) or "root"
     if ssh_host and ssh_port and ssh_port != "unknown":
       ssh_endpoint = f"{ssh_host}:{ssh_port}"
-      ssh_cmd = f"ssh -p {ssh_port} root@{ssh_host}"
+      ssh_cmd = f"ssh -p {ssh_port} {ssh_user}@{ssh_host}"
     else:
       ssh_endpoint = "N/A"
       ssh_cmd = "N/A"
@@ -2286,15 +2431,17 @@ def cmd_gpus(args):
     except ValueError as e:
       fatal(str(e), ValueError)
 
-  if provider.name in ("vast", "spheron", "cloudrift", "lium"):
+  if provider.name in ("vast", "spheron", "cloudrift", "lium", "aws", "gcp"):
     if provider.name == "vast":
       prov_label = "Vast.ai"
     elif provider.name == "spheron":
       prov_label = "Spheron"
     elif provider.name == "cloudrift":
       prov_label = "CloudRift"
-    else:
+    elif provider.name == "lium":
       prov_label = "Lium"
+    else:
+      prov_label = getattr(provider, "display_name", provider.name.capitalize())
     print(f"Fetching available GPU types on {prov_label}...")
     try:
       if min_dur_hours is not None:
@@ -2611,7 +2758,7 @@ def main(args=None):
   subparser_parent = argparse.ArgumentParser(add_help=False)
   subparser_parent.add_argument(
       "--provider",
-      help="Target provider ('runpod', 'vast', 'spheron', 'cloudrift', or 'lium'). Default: auto-detect or runpod.",
+      help="Target provider ('runpod', 'vast', 'spheron', 'cloudrift', 'lium', 'aws', or 'gcp'). Default: auto-detect or runpod.",
       default=None
   )
   subparser_parent.add_argument(
@@ -3355,7 +3502,11 @@ def main(args=None):
   )
 
   # List Command
-  subparsers.add_parser("list", parents=[subparser_parent], help="List all your XPU instances")
+  list_parser = subparsers.add_parser("list", parents=[subparser_parent], help="List all your XPU instances")
+  list_parser.add_argument("--region", default=None, help="Target region (e.g. for AWS)")
+  list_parser.add_argument("--aws-profile", dest="aws_profile", default=None, help="AWS profile name")
+  list_parser.add_argument("--project", default=None, help="GCP project ID")
+  list_parser.add_argument("--zone", default=None, help="GCP compute zone")
 
   # Info Command
   info_parser = subparsers.add_parser("info", parents=[subparser_parent], help="Show detailed information about an XPU instance")
@@ -3443,6 +3594,10 @@ def main(args=None):
       default=None,
       help="Filter offers by minimum rental duration (e.g. '24h', '7d', '168')"
   )
+  gpus_parser.add_argument("--region", default=None, help="Target region (e.g. for AWS)")
+  gpus_parser.add_argument("--aws-profile", dest="aws_profile", default=None, help="AWS profile name")
+  gpus_parser.add_argument("--project", default=None, help="GCP project ID")
+  gpus_parser.add_argument("--zone", default=None, help="GCP compute zone")
 
   # Templates Command
   templates_parser = subparsers.add_parser("templates", parents=[subparser_parent], help="List available templates and images on XPU")

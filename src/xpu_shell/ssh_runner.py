@@ -69,7 +69,7 @@ def resolve_ssh_config(explicit_config=None):
   return None
 
 
-def build_ssh_cmd(host, port, remote_command=None, private_key_path=None, tty=False, ssh_config_path=None):
+def build_ssh_cmd(host, port, remote_command=None, private_key_path=None, tty=False, ssh_config_path=None, ssh_user="root"):
   cmd = ["ssh", "-p", str(port)]
   cfg = resolve_ssh_config(ssh_config_path)
   if cfg:
@@ -79,13 +79,14 @@ def build_ssh_cmd(host, port, remote_command=None, private_key_path=None, tty=Fa
     cmd.extend(["-i", str(private_key_path)])
   if tty:
     cmd.append("-t")
-  cmd.append(f"root@{host}")
+  user = ssh_user or "root"
+  cmd.append(f"{user}@{host}")
   if remote_command:
     cmd.append(remote_command)
   return cmd
 
 
-def build_scp_cmd(local_path, remote_path, host, port, private_key_path=None, ssh_config_path=None):
+def build_scp_cmd(local_path, remote_path, host, port, private_key_path=None, ssh_config_path=None, ssh_user="root"):
   cmd = ["scp", "-P", str(port)]
   cfg = resolve_ssh_config(ssh_config_path)
   if cfg:
@@ -93,7 +94,8 @@ def build_scp_cmd(local_path, remote_path, host, port, private_key_path=None, ss
   cmd.extend(["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"])
   if private_key_path:
     cmd.extend(["-i", str(private_key_path)])
-  cmd.extend([str(local_path), f"root@{host}:{remote_path}"])
+  user = ssh_user or "root"
+  cmd.extend([str(local_path), f"{user}@{host}:{remote_path}"])
   return cmd
 
 
@@ -192,8 +194,9 @@ def build_rsync_cmd(
   return cmd
 
 
-def ensure_remote_runner(host, port, private_key_path=None, ssh_config_path=None):
-  cache_key = (str(host), int(port))
+def ensure_remote_runner(host, port, private_key_path=None, ssh_config_path=None, ssh_user="root"):
+  user = ssh_user or "root"
+  cache_key = (str(host), int(port), user)
   if cache_key in _ENSURED_RUNNER_HOSTS:
     return REMOTE_RUNNER_PATH
 
@@ -206,7 +209,8 @@ def ensure_remote_runner(host, port, private_key_path=None, ssh_config_path=None
       host,
       port,
       private_key_path=private_key_path,
-      ssh_config_path=ssh_config_path
+      ssh_config_path=ssh_config_path,
+      ssh_user=user
   )
   res = subprocess.run(scp_cmd, capture_output=True, text=True)
   if res.returncode != 0:
@@ -216,13 +220,14 @@ def ensure_remote_runner(host, port, private_key_path=None, ssh_config_path=None
   return REMOTE_RUNNER_PATH
 
 
-def wait_for_ssh(host, port, private_key_path=None, timeout=180, interval=3, ssh_config_path=None, verbose=False):
+def wait_for_ssh(host, port, private_key_path=None, timeout=180, interval=3, ssh_config_path=None, verbose=False, ssh_user="root"):
+  user = ssh_user or "root"
   if verbose:
     print(f"Waiting for SSH daemon at {host}:{port} to become available...", file=sys.stderr)
   start_time = time.time()
   while time.time() - start_time < timeout:
-    cmd = build_ssh_cmd(host, port, "true", private_key_path=private_key_path, ssh_config_path=ssh_config_path)
-    target_idx = cmd.index(f"root@{host}")
+    cmd = build_ssh_cmd(host, port, "true", private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
+    target_idx = cmd.index(f"{user}@{host}")
     cmd[target_idx:target_idx] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
     try:
       res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
@@ -236,13 +241,14 @@ def wait_for_ssh(host, port, private_key_path=None, timeout=180, interval=3, ssh
   raise TimeoutError(f"Timed out waiting for SSH daemon at {host}:{port} after {timeout} seconds.")
 
 
-def wait_for_setup(host, port, private_key_path=None, timeout=300, interval=5, ssh_config_path=None, verbose=False):
+def wait_for_setup(host, port, private_key_path=None, timeout=300, interval=5, ssh_config_path=None, verbose=False, ssh_user="root"):
+  user = ssh_user or "root"
   if verbose:
     print("Waiting for container disk and environment setup to complete...", file=sys.stderr)
   check_cmd = "test -f /workspace/.setup_complete || test -f /tmp/.setup_complete"
   start_time = time.time()
   while time.time() - start_time < timeout:
-    cmd = build_ssh_cmd(host, port, check_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+    cmd = build_ssh_cmd(host, port, check_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
     try:
       res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
       if res.returncode == 0:
@@ -254,12 +260,12 @@ def wait_for_setup(host, port, private_key_path=None, timeout=300, interval=5, s
 
     if time.time() - start_time >= 5:
       check_proc_cmd = "pgrep -f _setup_container.sh"
-      proc_cmd = build_ssh_cmd(host, port, check_proc_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+      proc_cmd = build_ssh_cmd(host, port, check_proc_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
       try:
         proc_res = subprocess.run(proc_cmd, capture_output=True, text=True, timeout=10)
         if proc_res.returncode != 0:
           touch_cmd = "mkdir -p /workspace 2>/dev/null; touch /workspace/.setup_complete 2>/dev/null || touch /tmp/.setup_complete"
-          t_cmd = build_ssh_cmd(host, port, touch_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+          t_cmd = build_ssh_cmd(host, port, touch_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
           subprocess.run(t_cmd, capture_output=True, text=True, timeout=10)
           if verbose:
             print("No active setup process detected; container environment initialized.", file=sys.stderr)
@@ -282,25 +288,27 @@ def execute_remote_script(
     ssh_timeout=180,
     ssh_config_path=None,
     extra_env=None,
-    verbose=False
+    verbose=False,
+    ssh_user="root"
 ):
+  user = ssh_user or "root"
   local_path = Path(script_path).expanduser()
   if not local_path.exists():
     raise FileNotFoundError(f"Local script not found at {local_path}")
 
-  wait_for_ssh(host, port, private_key_path=private_key_path, timeout=ssh_timeout, ssh_config_path=ssh_config_path, verbose=verbose)
+  wait_for_ssh(host, port, private_key_path=private_key_path, timeout=ssh_timeout, ssh_config_path=ssh_config_path, verbose=verbose, ssh_user=user)
 
   if wait_for_setup_flag:
-    wait_for_setup(host, port, private_key_path=private_key_path, timeout=ssh_timeout, ssh_config_path=ssh_config_path, verbose=verbose)
+    wait_for_setup(host, port, private_key_path=private_key_path, timeout=ssh_timeout, ssh_config_path=ssh_config_path, verbose=verbose, ssh_user=user)
 
-  ensure_remote_runner(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+  ensure_remote_runner(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
 
   upload_prefix = f"upload_{int(time.time())}_{uuid.uuid4().hex[:6]}"
   remote_script_path = f"/tmp/{upload_prefix}_{local_path.name}"
 
   if verbose:
     print(f"Uploading script '{local_path.name}' to remote pod...", file=sys.stderr)
-  scp_cmd = build_scp_cmd(local_path, remote_script_path, host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+  scp_cmd = build_scp_cmd(local_path, remote_script_path, host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
   upload_res = subprocess.run(scp_cmd, capture_output=True, text=True)
   if upload_res.returncode != 0:
     raise RuntimeError(f"Failed to upload script via SCP: {upload_res.stderr.strip()}")
@@ -322,7 +330,7 @@ def execute_remote_script(
     env_b64 = base64.b64encode(env_json.encode("utf-8")).decode("ascii")
     remote_spawn_cmd = f'export RUNPOD_JOB_ENV="{env_b64}"\n{remote_spawn_cmd}'
 
-  launch_cmd = build_ssh_cmd(host, port, remote_spawn_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+  launch_cmd = build_ssh_cmd(host, port, remote_spawn_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
   launch_res = subprocess.run(launch_cmd, capture_output=True, text=True)
   if launch_res.returncode != 0:
     raise RuntimeError(f"Failed to launch script on pod: {launch_res.stderr.strip()}")
@@ -365,7 +373,8 @@ def execute_remote_script(
       port,
       remote_cmd,
       private_key_path=private_key_path,
-      ssh_config_path=ssh_config_path
+      ssh_config_path=ssh_config_path,
+      ssh_user=user
   )
 
   try:
@@ -382,7 +391,8 @@ def execute_remote_script(
       port,
       f"cat /workspace/.runpod_jobs/{job_id}/exit_code 2>/dev/null || cat /tmp/.runpod_jobs/{job_id}/exit_code 2>/dev/null || echo unknown",
       private_key_path=private_key_path,
-      ssh_config_path=ssh_config_path
+      ssh_config_path=ssh_config_path,
+      ssh_user=user
   )
   code_res = subprocess.run(exit_code_cmd, capture_output=True, text=True)
   exit_code_str = code_res.stdout.strip()
@@ -404,8 +414,10 @@ def execute_remote_command(
     ssh_config_path=None,
     extra_env=None,
     use_shell=False,
-    verbose=False
+    verbose=False,
+    ssh_user="root"
 ):
+  user = ssh_user or "root"
   if use_shell:
     if isinstance(command_args, (list, tuple)):
       if len(command_args) == 1:
@@ -427,12 +439,12 @@ def execute_remote_command(
 
   binary_name = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', binary_name) or "cmd"
 
-  wait_for_ssh(host, port, private_key_path=private_key_path, timeout=ssh_timeout, ssh_config_path=ssh_config_path, verbose=verbose)
+  wait_for_ssh(host, port, private_key_path=private_key_path, timeout=ssh_timeout, ssh_config_path=ssh_config_path, verbose=verbose, ssh_user=user)
 
   if wait_for_setup_flag:
-    wait_for_setup(host, port, private_key_path=private_key_path, timeout=ssh_timeout, ssh_config_path=ssh_config_path, verbose=verbose)
+    wait_for_setup(host, port, private_key_path=private_key_path, timeout=ssh_timeout, ssh_config_path=ssh_config_path, verbose=verbose, ssh_user=user)
 
-  ensure_remote_runner(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+  ensure_remote_runner(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
 
   spawn_cmd_parts = [
       f"python3 {REMOTE_RUNNER_PATH} spawn",
@@ -450,7 +462,7 @@ def execute_remote_command(
     env_b64 = base64.b64encode(env_json.encode("utf-8")).decode("ascii")
     remote_spawn_cmd = f'export RUNPOD_JOB_ENV="{env_b64}"\n{remote_spawn_cmd}'
 
-  launch_cmd = build_ssh_cmd(host, port, remote_spawn_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+  launch_cmd = build_ssh_cmd(host, port, remote_spawn_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
   launch_res = subprocess.run(launch_cmd, capture_output=True, text=True)
   if launch_res.returncode != 0:
     raise RuntimeError(f"Failed to launch command on pod: {launch_res.stderr.strip()}")
@@ -493,7 +505,8 @@ def execute_remote_command(
       port,
       remote_cmd,
       private_key_path=private_key_path,
-      ssh_config_path=ssh_config_path
+      ssh_config_path=ssh_config_path,
+      ssh_user=user
   )
 
   try:
@@ -510,7 +523,8 @@ def execute_remote_command(
       port,
       f"cat /workspace/.runpod_jobs/{job_id}/exit_code 2>/dev/null || cat /tmp/.runpod_jobs/{job_id}/exit_code 2>/dev/null || echo unknown",
       private_key_path=private_key_path,
-      ssh_config_path=ssh_config_path
+      ssh_config_path=ssh_config_path,
+      ssh_user=user
   )
   code_res = subprocess.run(exit_code_cmd, capture_output=True, text=True)
   exit_code_str = code_res.stdout.strip()
@@ -521,14 +535,16 @@ def execute_remote_command(
   return {"job_id": job_id, "pid": pid, "log_file": log_file, "exit_code": exit_code}
 
 
-def list_remote_jobs(host, port, private_key_path=None, ssh_config_path=None):
-  ensure_remote_runner(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+def list_remote_jobs(host, port, private_key_path=None, ssh_config_path=None, ssh_user="root"):
+  user = ssh_user or "root"
+  ensure_remote_runner(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
   cmd = build_ssh_cmd(
       host,
       port,
       f"python3 {REMOTE_RUNNER_PATH} list",
       private_key_path=private_key_path,
-      ssh_config_path=ssh_config_path
+      ssh_config_path=ssh_config_path,
+      ssh_user=user
   )
   res = subprocess.run(cmd, capture_output=True, text=True)
   if res.returncode != 0:
@@ -540,8 +556,9 @@ def list_remote_jobs(host, port, private_key_path=None, ssh_config_path=None):
     return []
 
 
-def view_remote_logs(host, port, job_id=None, tail_lines=None, follow=False, private_key_path=None, ssh_config_path=None, verbose=False):
-  jobs = list_remote_jobs(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+def view_remote_logs(host, port, job_id=None, tail_lines=None, follow=False, private_key_path=None, ssh_config_path=None, verbose=False, ssh_user="root"):
+  user = ssh_user or "root"
+  jobs = list_remote_jobs(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
   target_job = None
 
   if job_id:
@@ -595,7 +612,8 @@ def view_remote_logs(host, port, job_id=None, tail_lines=None, follow=False, pri
       remote_cmd,
       private_key_path=private_key_path,
       tty=False,
-      ssh_config_path=ssh_config_path
+      ssh_config_path=ssh_config_path,
+      ssh_user=user
   )
   try:
     subprocess.run(cmd)
@@ -604,10 +622,11 @@ def view_remote_logs(host, port, job_id=None, tail_lines=None, follow=False, pri
       print("\nDetached from log stream.", file=sys.stderr)
 
 
-def kill_remote_job(host, port, target_id, signal_name="SIGTERM", timeout=15.0, private_key_path=None, ssh_config_path=None):
-  ensure_remote_runner(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+def kill_remote_job(host, port, target_id, signal_name="SIGTERM", timeout=15.0, private_key_path=None, ssh_config_path=None, ssh_user="root"):
+  user = ssh_user or "root"
+  ensure_remote_runner(host, port, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
   kill_cmd = f"python3 {REMOTE_RUNNER_PATH} kill --target {shlex.quote(str(target_id))} --signal {shlex.quote(signal_name)} --timeout {float(timeout)}"
-  cmd = build_ssh_cmd(host, port, kill_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path)
+  cmd = build_ssh_cmd(host, port, kill_cmd, private_key_path=private_key_path, ssh_config_path=ssh_config_path, ssh_user=user)
   res = subprocess.run(cmd, capture_output=True, text=True)
   output = res.stdout.strip()
 

@@ -1,9 +1,148 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
+import uuid
+
+
+def get_provider_config_dir() -> Path:
+  custom_dir = os.environ.get("XPU_SHELL_CONFIG_DIR") or os.environ.get("RUNPOD_SHELL_CONFIG_DIR")
+  if custom_dir:
+    return Path(custom_dir)
+  return Path.home() / ".config" / "xpu_shell"
+
+
+def _get_instance_context_file() -> Path:
+  return get_provider_config_dir() / ".instance_context.json"
+
+
+def save_instance_context(instance_id: str, **context: Any) -> None:
+  """Persist per-instance provider metadata (e.g. region, zone, project) keyed by instance_id."""
+  if not instance_id:
+    return
+  try:
+    ctx_file = _get_instance_context_file()
+    data: Dict[str, Any] = {}
+    if ctx_file.is_file():
+      data = json.loads(ctx_file.read_text())
+    existing = data.get(str(instance_id)) or {}
+    for k, v in context.items():
+      if v is not None:
+        existing[k] = v
+    data[str(instance_id)] = existing
+    ctx_file.parent.mkdir(parents=True, exist_ok=True)
+    ctx_file.write_text(json.dumps(data))
+  except Exception:
+    pass
+
+
+def get_instance_context(instance_id: str) -> Dict[str, Any]:
+  """Retrieve persisted per-instance metadata for instance_id, if any."""
+  if not instance_id:
+    return {}
+  try:
+    ctx_file = _get_instance_context_file()
+    if ctx_file.is_file():
+      data = json.loads(ctx_file.read_text())
+      val = data.get(str(instance_id))
+      if isinstance(val, dict):
+        return val
+      for k, v in data.items():
+        if isinstance(v, dict) and v.get("provider_instance_id") == str(instance_id):
+          return v
+  except Exception:
+    pass
+  return {}
+
+
+def register_instance(provider_name: str, provider_instance_id: str, **context: Any) -> str:
+  """Return a unique xpu_shell instance key for (provider, provider_instance_id) and persist its metadata."""
+  ctx_file = _get_instance_context_file()
+  data: Dict[str, Any] = {}
+  try:
+    if ctx_file.is_file():
+      data = json.loads(ctx_file.read_text())
+  except Exception:
+    data = {}
+
+  # Reuse existing xpu_id if this provider instance is already registered
+  for k, v in data.items():
+    if (
+        isinstance(v, dict)
+        and v.get("provider") == provider_name
+        and v.get("provider_instance_id") == str(provider_instance_id)
+    ):
+      region_match = (not context.get("region") or not v.get("region") or v.get("region") == context.get("region"))
+      zone_match = (not context.get("zone") or not v.get("zone") or v.get("zone") == context.get("zone"))
+      if region_match and zone_match:
+        for ck, cv in context.items():
+          if cv is not None:
+            v[ck] = cv
+        try:
+          ctx_file.parent.mkdir(parents=True, exist_ok=True)
+          ctx_file.write_text(json.dumps(data))
+        except Exception:
+          pass
+        return k
+
+  xpu_id = f"xpu-{uuid.uuid4().hex[:8]}"
+  while xpu_id in data:
+    xpu_id = f"xpu-{uuid.uuid4().hex[:8]}"
+
+  entry: Dict[str, Any] = {
+      "xpu_id": xpu_id,
+      "provider": provider_name,
+      "provider_instance_id": str(provider_instance_id),
+  }
+  for ck, cv in context.items():
+    if cv is not None:
+      entry[ck] = cv
+  data[xpu_id] = entry
+
+  try:
+    ctx_file.parent.mkdir(parents=True, exist_ok=True)
+    ctx_file.write_text(json.dumps(data))
+  except Exception:
+    pass
+  return xpu_id
+
+
+def resolve_instance_record(identifier: Optional[str]) -> Tuple[Optional[str], Dict[str, Any]]:
+  """Resolve an xpu_shell key (e.g. 'xpu-1234abcd') or raw provider ID into (provider_instance_id, record)."""
+  if not identifier:
+    return identifier, {}
+  ctx = get_instance_context(str(identifier))
+  if ctx and ctx.get("provider_instance_id"):
+    return str(ctx["provider_instance_id"]), ctx
+  return str(identifier), ctx
+
+
+def clear_instance_context(instance_id: str) -> None:
+  """Remove persisted per-instance metadata for an xpu_id or provider_instance_id."""
+  if not instance_id:
+    return
+  try:
+    ctx_file = _get_instance_context_file()
+    if ctx_file.is_file():
+      data = json.loads(ctx_file.read_text())
+      key_to_del = None
+      if str(instance_id) in data:
+        key_to_del = str(instance_id)
+      else:
+        for k, v in data.items():
+          if isinstance(v, dict) and v.get("provider_instance_id") == str(instance_id):
+            key_to_del = k
+            break
+      if key_to_del is not None:
+        del data[key_to_del]
+        ctx_file.write_text(json.dumps(data))
+  except Exception:
+    pass
 
 
 @dataclass
@@ -22,6 +161,7 @@ class Instance:
   memory_gb: Optional[float] = None
   disk_gb: Optional[float] = None
   image_name: Optional[str] = None
+  ssh_user: str = "root"
   raw: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -217,6 +357,16 @@ class BaseProvider(ABC):
   @abstractmethod
   def name(self) -> str:
     pass
+
+  @property
+  def display_name(self) -> str:
+    """Human-readable provider name for CLI output."""
+    return self.name.capitalize()
+
+  @property
+  def requires_api_key(self) -> bool:
+    """Whether this provider requires a single API key rather than SDK credentials."""
+    return True
 
   @property
   def default_image(self) -> Optional[str]:

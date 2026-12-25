@@ -7,11 +7,11 @@
 [![CI](https://github.com/davidel/xpu_shell/actions/workflows/ci.yml/badge.svg)](https://github.com/davidel/xpu_shell/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-A unified command-line interface to provision, execute, and supervise workloads on AI accelerators across multiple cloud providers (**RunPod**, **Vast.ai**, **Spheron**, etc.) with persistent network volumes, customized container environments, and automatic SSH setup.
+A unified command-line interface to provision, execute, and supervise workloads on AI accelerators across multiple cloud providers (**RunPod**, **Vast.ai**, **Spheron**, **CloudRift**, **Lium**, **AWS**, and **Google Cloud**) with persistent network volumes, customized environments, and automatic SSH setup.
 
 ## Features
 
-- **Multi-Cloud Accelerator Support**: Manage instances across **RunPod**, **Vast.ai**, and **Spheron** using a single unified CLI, with automatic provider detection from instance IDs or state.
+- **Multi-Cloud Accelerator Support**: Manage instances across **RunPod**, **Vast.ai**, **Spheron**, **CloudRift**, **Lium**, **AWS (EC2)**, and **Google Cloud (Compute Engine)** using a single unified CLI, with automatic provider detection from instance IDs or state.
 - **Fast CLI Ergonomics (`xpush`)**: Provided with short `xpush` and full `xpu-shell` command aliases (plus backward-compatible `runpod-shell`).
 - **Docker-like Subcommands**: Simple interface to `create`, `list`, `info`, `stop`, `terminate`, `templates`, `gpus`, `run`, `exec`, and `cp`.
 - **Rich Instance Inspection (`info`)**: Inspect comprehensive specifications including GPU model, VRAM size, allocated vCPUs, system RAM, disk volumes, live utilization metrics (CPU %, RAM %, GPU %, VRAM %), uptime, cost, and direct SSH connection details.
@@ -21,7 +21,7 @@ A unified command-line interface to provision, execute, and supervise workloads 
 - **In-Memory Secret & Environment Injection**: Pass sensitive secrets (e.g. S3/GCS keys, R2 tokens) into remote scripts in-memory via SSH with `--env` / `-e` or `--env-file` without persisting credentials to the remote disk.
 - **Auth-Injecting Egress Proxy & SSH Tunneling**: Keep upstream credentials (HuggingFace, AWS, Cloudflare R2, Google Cloud Storage, WandB, Civitai, GitHub) entirely on your local workstation with `proxy`, and manage general-purpose local (`-L`) or remote (`-R`) SSH port-forwarding tunnels with `tunnel`.
 - **Graceful Job Termination**: Kills remote jobs by sending `SIGTERM` first, monitoring exit status, and escalating to `SIGKILL` after a configurable timeout (default: 30s).
-- **GPU Querying & Marketplace Resolution**: List available GPU types and pricing using `gpus` with regex filtering across RunPod or Vast.ai.
+- **GPU Querying & Marketplace Resolution**: List available GPU types and pricing using `gpus` with regex filtering across all supported providers.
 - **Smart SSH Key Auto-Detection**: Searches for standard SSH public keys (`id_rsa.pub`, `id_ed25519.pub`, `id_ecdsa.pub`, `id_dsa.pub`) in your local `~/.ssh/` directory automatically.
 - **SSH Isolation & Sandbox Support**: Support for custom SSH config files via `--ssh-config` or `RUNPOD_SSH_CONFIG` / `XPU_SSH_CONFIG` (e.g. `/dev/null`).
 
@@ -40,8 +40,8 @@ A unified command-line interface to provision, execute, and supervise workloads 
    pip install -e .
    ```
 
-2. **Environment Variables**:
-   Set your provider API keys as needed:
+2. **Provider Authentication**:
+   Set your provider credentials depending on which cloud(s) you use:
    ```bash
    # For RunPod:
    export RUNPOD_API_KEY="your_runpod_api_key"
@@ -63,6 +63,17 @@ A unified command-line interface to provision, execute, and supervise workloads 
    # (Lium also automatically detects ~/.lium_api_key or ~/.config/lium/api_key)
    ```
 
+   For **AWS** and **Google Cloud**, `xpush` uses the standard cloud SDK credentials on your machine (no `--api-key` needed):
+   ```bash
+   # For AWS (uses ~/.aws/credentials, IAM role, or AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY):
+   export AWS_REGION="us-east-1"          # optional (defaults to SDK profile or us-east-1)
+   # export AWS_PROFILE="my-profile"      # optional
+
+   # For Google Cloud (uses Application Default Credentials, e.g. `gcloud auth application-default login`):
+   export GOOGLE_CLOUD_PROJECT="my-gcp-project"
+   export GCP_ZONE="us-central1-a"        # optional (defaults to us-central1-a)
+   ```
+
    *(Optional)* Configure or isolate the persistence directory (defaults to `~/.config/xpu_shell`):
    ```bash
    export XPU_SHELL_CONFIG_DIR="/path/to/config"
@@ -77,13 +88,13 @@ A unified command-line interface to provision, execute, and supervise workloads 
 
 ### Global Options
 Every subcommand supports the following options:
-* `--api-key`: API key for the active provider (RunPod, Vast.ai, Spheron, CloudRift, or Lium). Defaults to `RUNPOD_API_KEY`, `VAST_API_KEY` / `~/.vast_api_key`, `SPHERON_API_KEY` / `~/.spheron_api_key`, `CLOUDRIFT_API_KEY` / `~/.cloudrift_api_key`, or `LIUM_API_KEY` / `~/.lium_api_key`.
-* `--provider`: Target provider (`runpod`, `vast`, `spheron`, `cloudrift`, or `lium`). Defaults to auto-detecting from the target ID, the last used provider in `~/.config/xpu_shell/.last_provider`, or `runpod`.
+* `--api-key`: API key for API-key-based providers (RunPod, Vast.ai, Spheron, CloudRift, or Lium). Defaults to `RUNPOD_API_KEY`, `VAST_API_KEY` / `~/.vast_api_key`, `SPHERON_API_KEY` / `~/.spheron_api_key`, `CLOUDRIFT_API_KEY` / `~/.cloudrift_api_key`, or `LIUM_API_KEY` / `~/.lium_api_key`. Not required for AWS or Google Cloud.
+* `--provider`: Target provider (`runpod`, `vast`, `spheron`, `cloudrift`, `lium`, `aws`, or `gcp`). Defaults to auto-detecting from the target ID, provider-specific flags, the last used provider in `~/.config/xpu_shell/.last_provider`, or `runpod`.
 
 ---
 
 ### 1. `create`
-Launches and configures a new instance on RunPod or Vast.ai.
+Launches and configures a new GPU instance on your chosen provider.
 
 ```bash
 xpush create [OPTIONS]
@@ -92,7 +103,7 @@ xpush create [OPTIONS]
 #### Common Options (All Providers)
 | Flag | Default | Description |
 |---|---|---|
-| `--provider` | `runpod` | Target cloud provider (`runpod`, `vast`, or `spheron`). Auto-detected if `--offer-id` or `--ssh-key-id` is given. |
+| `--provider` | `runpod` | Target cloud provider (`runpod`, `vast`, `spheron`, `cloudrift`, `lium`, `aws`, or `gcp`). Auto-detected from provider-specific flags (e.g. `--offer-id`, `--instance-type`, `--zone`). |
 | `-t`, `--template` | *None* | Template or image identifier (e.g. `template:<id>` or `image:<name>`). Auto-dispatches to provider template or container/OS image across all providers. |
 | `--name` | `persistent-worker` | Name of the instance |
 | `--image-name` | *Provider default* | Base image for the container (backward-compatible alias for `--template image:<name>`) |
@@ -158,6 +169,34 @@ These options are registered dynamically when targeting Lium (`xpush --provider 
 | Flag | Default | Description |
 |---|---|---|
 | `--executor-id` | *None* | Target Lium executor node UUID (optional, auto-switches provider to `lium`) |
+
+#### AWS-Specific Options
+These options are registered dynamically when targeting AWS (`xpush --provider aws create ...`):
+
+| Flag | Default | Description |
+|---|---|---|
+| `--region` | `AWS_REGION` / `us-east-1` | Target AWS region (e.g. `us-east-1`, `us-west-2`) |
+| `--instance-type` | *Auto-selected from `--gpu-type`* | Explicit EC2 instance type (e.g. `g5.xlarge`, `p4d.24xlarge`; auto-switches provider to `aws`) |
+| `--subnet-id` | *Default VPC* | VPC Subnet ID to launch the instance into (auto-switches provider to `aws`) |
+| `--security-group-id` | *Auto-created `xpu-shell-ssh`* | Security Group ID to attach; if omitted, `xpush` creates/reuses an SSH (port 22) security group |
+| `--aws-profile` | `AWS_PROFILE` / *default* | AWS CLI/SDK profile name (auto-switches provider to `aws`) |
+| `--spot` | `False` | Request an EC2 Spot instance instead of On-Demand |
+
+> [!NOTE]
+> When `--image-name` is omitted on AWS, `xpush` automatically selects the latest AWS Deep Learning Ubuntu AMI (or Ubuntu 22.04 AMI) in your region and connects using the appropriate SSH user (e.g. `ubuntu` or `ec2-user`) automatically.
+
+#### GCP-Specific Options
+These options are registered dynamically when targeting Google Cloud (`xpush --provider gcp create ...`):
+
+| Flag | Default | Description |
+|---|---|---|
+| `--project` | `GOOGLE_CLOUD_PROJECT` / ADC default | GCP project ID (auto-switches provider to `gcp`) |
+| `--zone` | `GCP_ZONE` / `us-central1-a` | GCP compute zone (e.g. `us-central1-a`, `europe-west4-a`; auto-switches provider to `gcp`) |
+| `--machine-type` | *Auto-selected for GPU* | Explicit GCE machine type (e.g. `n1-standard-8`, `g2-standard-4`, `a2-highgpu-1g`; auto-switches provider to `gcp`) |
+| `--spot` | `False` | Launch a GCE Spot (preemptible) VM |
+
+> [!NOTE]
+> On Google Cloud, `xpush` automatically creates/reuses the `xpu-shell-allow-ssh` firewall rule for port 22, attaches your local SSH public key via instance metadata, and uses the appropriate non-root SSH user (e.g. `ubuntu` or `debian`) across `run`, `exec`, `cp`, `logs`, and `ssh`.
 
 > [!NOTE]
 > `xpu-shell` uses provider-driven argument parsing. Provider-specific flags (e.g. `--offer-id` for Vast or `--template-id` for RunPod) are only registered for their respective provider and will be rejected if passed to an incompatible provider. Run `xpush --provider <name> create --help` to inspect provider-specific help.
@@ -562,6 +601,30 @@ xpush create --provider vast --gpu-type 4090
 
 # Or rent a specific Vast.ai offer ID directly:
 xpush create --provider vast --offer-id 1234567
+```
+
+### Launch on AWS (EC2)
+```bash
+# Browse available GPU instance types and On-Demand pricing in your region:
+xpush gpus --provider aws -e A10G
+
+# Launch an EC2 GPU instance (auto-selects Deep Learning AMI, SSH key, and security group):
+xpush create --provider aws --gpu-type A10G --name my-ec2-worker
+
+# Or specify an exact EC2 instance type and Spot pricing:
+xpush create --provider aws --instance-type g5.xlarge --region us-west-2 --spot
+```
+
+### Launch on Google Cloud (GCP)
+```bash
+# Browse available GPU accelerators in your zone:
+xpush gpus --provider gcp --zone us-central1-a
+
+# Launch a GCE GPU VM (auto-configures SSH firewall rule & Deep Learning VM image):
+xpush create --provider gcp --gpu-type L4 --zone us-central1-a --name my-gcp-vm
+
+# Or launch a Spot A100 VM with an explicit machine type:
+xpush create --provider gcp --machine-type a2-highgpu-1g --gpu-type A100 --spot
 ```
 
 ### Launch using a Template or Image
