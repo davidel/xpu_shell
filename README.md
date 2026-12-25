@@ -83,6 +83,17 @@ A unified command-line interface to provision, execute, and supervise workloads 
 
 ### AWS & Google Cloud Prerequisites & Permissions
 
+> [!TIP]
+> You can automate the IAM/project/API/firewall setup below using the included `xpush_setup` helper once you are logged into the `aws` or `gcloud` CLI:
+> ```bash
+> # Create an isolated 'xpu-shell' IAM user & ~/.aws/credentials profile (idempotent; add --force to recreate):
+> xpush_setup aws --name xpu-shell --region us-east-1
+>
+> # Create/verify a GCP project, link billing, enable APIs, and set up firewall/ADC (add --service-account for a JSON key):
+> xpush_setup gcp --name my-xpu-project --zone us-central1-a
+> ```
+> If the user or project already exists, `xpush_setup` leaves it unchanged and prints the `export` commands for your shell.
+
 #### AWS (EC2)
 - **Login**: Run `aws configure` (or `aws sso login --profile <name>`), export `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, or use an attached IAM role.
 - **IAM Permissions**:

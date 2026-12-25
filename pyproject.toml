@@ -30,6 +30,8 @@ Issues = "https://github.com/davidel/xpu_shell/issues"
 [project.scripts]
 xpu-shell = "xpu_shell.cli:main"
 xpush = "xpu_shell.cli:main"
+xpush_setup = "xpu_shell.setup_cloud:main"
+xpu-shell-setup = "xpu_shell.setup_cloud:main"
 
 
 [tool.setuptools.packages.find]
