@@ -114,6 +114,21 @@ A unified command-line interface to provision, execute, and supervise workloads 
 - **IAM Roles**: Grant **Compute Instance Admin (v1)** + **Compute Security Admin** (needed to create/reuse the `xpu-shell-allow-ssh` firewall rule), or **Compute Admin**.
 - **GPU Quota**: New GCP projects default to `0` GPU quota—request GPU quota (e.g. `NVIDIA_L4_GPUS`, `NVIDIA_T4_GPUS`, or `GPUS_ALL_REGIONS`) under *IAM & Admin → Quotas*.
 
+#### Running Without Local Cloud Credentials (`superproxy`)
+If you run `xpush` inside a sandboxed container or environment where AWS/GCP credentials stay on the host behind [`superproxy`](https://github.com/davidel/superproxy), point `xpush` at the proxy endpoints:
+```bash
+# AWS via superproxy (dummy keys satisfy boto3 client-side; superproxy signs on the host)
+export AWS_ACCESS_KEY_ID="dummy"
+export AWS_SECRET_ACCESS_KEY="dummy"
+export AWS_ENDPOINT_URL_EC2="http://host.docker.internal:9400/ec2"
+export AWS_ENDPOINT_URL_PRICING="http://host.docker.internal:9400/aws-pricing"
+
+# GCP via superproxy (uses AnonymousCredentials + REST transport automatically)
+export GOOGLE_CLOUD_PROJECT="my-gcp-project"
+export GCE_ENDPOINT="http://host.docker.internal:9400/gce"
+export GCP_BILLING_ENDPOINT="http://host.docker.internal:9400/gcp-billing"
+```
+
 
 ---
 

@@ -301,12 +301,35 @@ class GCPProvider(BaseProvider):
         }
     )
 
+  def _get_compute_client(self, client_cls: Any) -> Any:
+    endpoint = os.environ.get("GCE_ENDPOINT", "").strip()
+    if endpoint:
+      import google.auth.credentials
+
+      return client_cls(
+        credentials=google.auth.credentials.AnonymousCredentials(),
+        client_options={"api_endpoint": endpoint},
+      )
+    return client_cls()
+
+  def _get_billing_client(self, billing_v1: Any) -> Any:
+    endpoint = os.environ.get("GCP_BILLING_ENDPOINT", "").strip()
+    if endpoint:
+      import google.auth.credentials
+
+      return billing_v1.CloudCatalogClient(
+        credentials=google.auth.credentials.AnonymousCredentials(),
+        client_options={"api_endpoint": endpoint},
+        transport="rest",
+      )
+    return billing_v1.CloudCatalogClient()
+
   def _find_instance_and_zone(self, instance_id: str, project: Optional[str] = None, zone: Optional[str] = None) -> Tuple[Any, str, str]:
     compute_v1, _ = _import_compute()
     real_id, ctx = resolve_instance_record(instance_id)
     target_id = real_id or instance_id
     proj = project or ctx.get("project") or self._explicit_project or self._resolve_project()
-    client = compute_v1.InstancesClient()
+    client = self._get_compute_client(compute_v1.InstancesClient)
 
     if "/" in target_id:
       z_part, name_part = target_id.split("/", 1)
@@ -331,7 +354,7 @@ class GCPProvider(BaseProvider):
   def list_instances(self) -> List[Instance]:
     compute_v1, _ = _import_compute()
     proj = self._resolve_project()
-    client = compute_v1.InstancesClient()
+    client = self._get_compute_client(compute_v1.InstancesClient)
     instances: List[Instance] = []
     for z_key, scoped_list in client.aggregated_list(project=proj):
       z_name = _extract_zone_name(z_key)
@@ -348,7 +371,7 @@ class GCPProvider(BaseProvider):
     return inst.ssh_host, inst.ssh_port
 
   def _ensure_ssh_firewall(self, compute_v1, project: str) -> str:
-    fw_client = compute_v1.FirewallsClient()
+    fw_client = self._get_compute_client(compute_v1.FirewallsClient)
     rule_name = "xpu-shell-allow-ssh"
     try:
       fw_client.get(project=project, firewall=rule_name)
@@ -369,7 +392,7 @@ class GCPProvider(BaseProvider):
     return rule_name
 
   def _resolve_accelerator(self, compute_v1, project: str, zone: str, gpu_name: Optional[str]) -> str:
-    client = compute_v1.AcceleratorTypesClient()
+    client = self._get_compute_client(compute_v1.AcceleratorTypesClient)
     available = list(client.list(project=project, zone=zone))
     if not available:
       raise ValueError(f"No GPU accelerators found in GCP zone '{zone}'.")
@@ -505,7 +528,7 @@ class GCPProvider(BaseProvider):
           )
       ]
 
-    client = compute_v1.InstancesClient()
+    client = self._get_compute_client(compute_v1.InstancesClient)
     op = client.insert(project=proj, zone=z_name, instance_resource=instance_resource)
     op.result(timeout=300)
 
@@ -516,21 +539,21 @@ class GCPProvider(BaseProvider):
     compute_v1, _ = _import_compute()
     inst, z_name, proj = self._find_instance_and_zone(instance_id)
     vm_name = str(getattr(inst, "name", "") or instance_id)
-    op = compute_v1.InstancesClient().stop(project=proj, zone=z_name, instance=vm_name)
+    op = self._get_compute_client(compute_v1.InstancesClient).stop(project=proj, zone=z_name, instance=vm_name)
     op.result(timeout=180)
 
   def start_instance(self, instance_id: str) -> None:
     compute_v1, _ = _import_compute()
     inst, z_name, proj = self._find_instance_and_zone(instance_id)
     vm_name = str(getattr(inst, "name", "") or instance_id)
-    op = compute_v1.InstancesClient().start(project=proj, zone=z_name, instance=vm_name)
+    op = self._get_compute_client(compute_v1.InstancesClient).start(project=proj, zone=z_name, instance=vm_name)
     op.result(timeout=180)
 
   def terminate_instance(self, instance_id: str) -> None:
     compute_v1, _ = _import_compute()
     inst, z_name, proj = self._find_instance_and_zone(instance_id)
     vm_name = str(getattr(inst, "name", "") or instance_id)
-    op = compute_v1.InstancesClient().delete(project=proj, zone=z_name, instance=vm_name)
+    op = self._get_compute_client(compute_v1.InstancesClient).delete(project=proj, zone=z_name, instance=vm_name)
     op.result(timeout=300)
     clear_instance_context(instance_id)
 
@@ -570,7 +593,7 @@ class GCPProvider(BaseProvider):
 
     prices: Dict[str, float] = {}
     try:
-      catalog = billing_v1.CloudCatalogClient()
+      catalog = self._get_billing_client(billing_v1)
       for sku in catalog.list_skus(parent=GCP_COMPUTE_SERVICE_ID):
         cat = getattr(sku, "category", None)
         if not cat or getattr(cat, "resource_family", "") != "Compute":
@@ -616,7 +639,7 @@ class GCPProvider(BaseProvider):
     z_name = self._resolve_zone(kwargs.get("zone"))
     region = self._zone_to_region(z_name)
 
-    client = compute_v1.AcceleratorTypesClient()
+    client = self._get_compute_client(compute_v1.AcceleratorTypesClient)
     accels = list(client.list(project=proj, zone=z_name))
     sku_prices = self._fetch_gpu_sku_prices(region)
 
@@ -655,7 +678,7 @@ class GCPProvider(BaseProvider):
 
   def list_templates(self, filter_pattern: Optional[str] = None) -> List[Template]:
     compute_v1, _ = _import_compute()
-    client = compute_v1.ImagesClient()
+    client = self._get_compute_client(compute_v1.ImagesClient)
     templates: List[Template] = []
     for img in client.list(project="deeplearning-platform-release"):
       deprecated = getattr(img, "deprecated", None)

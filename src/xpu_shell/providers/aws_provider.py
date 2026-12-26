@@ -150,6 +150,14 @@ class AWSProvider(BaseProvider):
     prof = self._resolve_profile(profile)
     reg = self._resolve_region(region)
     session = boto3.Session(profile_name=prof, region_name=reg)
+    endpoint_base = os.environ.get("AWS_ENDPOINT_URL_EC2", "").strip()
+    if endpoint_base:
+      clean_base = endpoint_base.rstrip("/")
+      if re.search(r"/[a-z]{2}(?:-[a-z]+)+-\d+$", clean_base):
+        endpoint_url = clean_base
+      else:
+        endpoint_url = f"{clean_base}/{reg}"
+      return session.client("ec2", region_name=reg, endpoint_url=endpoint_url)
     return session.client("ec2", region_name=reg)
 
   def _get_pricing_client(self, profile: Optional[str] = None):

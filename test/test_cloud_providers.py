@@ -558,3 +558,53 @@ class TestInstanceStack:
     assert state.get_last_pod_id() is None
 
 
+class TestCloudProxyEndpoints:
+
+  def test_aws_ec2_endpoint_override_appends_region(self, monkeypatch):
+    mock_session = MagicMock()
+    mock_boto3 = types.SimpleNamespace(Session=MagicMock(return_value=mock_session))
+    monkeypatch.setenv("AWS_ENDPOINT_URL_EC2", "http://127.0.0.1:9400/ec2")
+
+    prov = AWSProvider(region="us-west-2")
+    with patch("xpu_shell.providers.aws_provider._import_boto3", return_value=mock_boto3):
+      prov._get_ec2_client()
+    mock_session.client.assert_called_with(
+      "ec2",
+      region_name="us-west-2",
+      endpoint_url="http://127.0.0.1:9400/ec2/us-west-2",
+    )
+
+    # Already region-suffixed URL is preserved as-is.
+    monkeypatch.setenv("AWS_ENDPOINT_URL_EC2", "http://127.0.0.1:9400/ec2/eu-central-1")
+    with patch("xpu_shell.providers.aws_provider._import_boto3", return_value=mock_boto3):
+      prov._get_ec2_client(region="eu-central-1")
+    mock_session.client.assert_called_with(
+      "ec2",
+      region_name="eu-central-1",
+      endpoint_url="http://127.0.0.1:9400/ec2/eu-central-1",
+    )
+
+  def test_gcp_compute_and_billing_endpoint_overrides(self, monkeypatch):
+    pytest.importorskip("google.auth.credentials")
+    import google.auth.credentials
+
+    prov = GCPProvider(project="my-proj", zone="us-central1-a")
+    mock_client_cls = MagicMock()
+    monkeypatch.setenv("GCE_ENDPOINT", "http://127.0.0.1:9400/gce")
+    prov._get_compute_client(mock_client_cls)
+    assert mock_client_cls.call_count == 1
+    kwargs = mock_client_cls.call_args.kwargs
+    assert isinstance(kwargs["credentials"], google.auth.credentials.AnonymousCredentials)
+    assert kwargs["client_options"] == {"api_endpoint": "http://127.0.0.1:9400/gce"}
+
+    mock_billing_v1 = types.SimpleNamespace(CloudCatalogClient=MagicMock())
+    monkeypatch.setenv("GCP_BILLING_ENDPOINT", "http://127.0.0.1:9400/gcp-billing")
+    prov._get_billing_client(mock_billing_v1)
+    assert mock_billing_v1.CloudCatalogClient.call_count == 1
+    b_kwargs = mock_billing_v1.CloudCatalogClient.call_args.kwargs
+    assert isinstance(b_kwargs["credentials"], google.auth.credentials.AnonymousCredentials)
+    assert b_kwargs["client_options"] == {"api_endpoint": "http://127.0.0.1:9400/gcp-billing"}
+    assert b_kwargs["transport"] == "rest"
+
+
+
